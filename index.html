@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#040714">
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="给小刘的圣诞礼物">
+  <title>Merry Christmas · 给小刘的星河</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23060b1c'/%3E%3Cpath d='M32 8l6.6 15.5L55 24l-12.4 11 3.8 16.6L32 42.8 17.6 51.6 21.4 35 9 24l16.4-.5z' fill='%23ffd98a'/%3E%3C/svg%3E">
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/GreatVibes.woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+
+    <!-- ================= INTRO ================= -->
+    <section id="screen-intro" class="screen screen-intro is-active" aria-label="开场">
+      <canvas id="intro-canvas" aria-hidden="true"></canvas>
+      <div class="intro-overlay">
+        <header class="intro-top">
+          <span class="eyebrow intro-eyebrow">A LITTLE CHRISTMAS GIFT</span>
+        </header>
+        <div class="intro-guide" id="intro-guide" aria-hidden="true">
+          <span class="guide-mark">✦</span>
+          <span>轻触树顶的星光</span>
+        </div>
+        <button id="star-hit" class="star-hit" type="button" aria-label="轻触树顶的星光">
+          <span class="star-pulse" aria-hidden="true"></span>
+        </button>
+        <div class="intro-greeting">
+          <h1 class="script-title">Merry Christmas</h1>
+          <p class="intro-sub">圣诞快乐 · 2026</p>
+        </div>
+      </div>
+      <div class="flash-overlay" id="intro-flash" aria-hidden="true"></div>
+    </section>
+
+    <!-- ================= PASSWORD GATE ================= -->
+    <section id="screen-gate" class="screen screen-gate" aria-hidden="true">
+      <div class="gate-inner">
+        <span class="eyebrow">JUST FOR YOU</span>
+        <h2 class="gate-title">有一封信，只写给你</h2>
+        <p class="gate-sub">封泥上藏着一个只有你知道的日子</p>
+
+        <div class="envelope-wrap" id="envelope-wrap">
+          <div class="envelope" id="envelope" aria-hidden="true">
+            <div class="env-paper">
+              <span class="env-paper-line"></span>
+              <span class="env-paper-line short"></span>
+              <span class="env-paper-line"></span>
+            </div>
+            <div class="env-body">
+              <span class="env-address">致　小刘</span>
+              <span class="env-from">from 鲁</span>
+            </div>
+            <div class="env-flap"></div>
+            <div class="wax-seal" id="wax-seal">
+              <span class="wax-ring"></span>
+              <span class="wax-char">刘</span>
+            </div>
+          </div>
+          <div class="seal-sparks" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+
+        <form id="gate-form" class="gate-form" novalidate>
+          <label class="gate-hint" for="gate-input">
+            <span class="hint-tag">封泥上的暗号</span>
+            <span>提示：<strong>你的生日</strong></span>
+          </label>
+          <div class="gate-input-row">
+            <input id="gate-input" name="birthday" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入你的生日" aria-describedby="gate-error">
+            <button class="btn btn-primary" type="submit" id="gate-submit">轻启封缄</button>
+          </div>
+          <p id="gate-error" class="gate-error" role="alert" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- ================= LETTER ================= -->
+    <section id="screen-letter" class="screen screen-letter" aria-hidden="true">
+      <div class="letter-wrap">
+        <div class="paper letter-paper">
+          <div class="paper-topline"><span>Christmas 2026</span><span class="paper-star">✦</span></div>
+          <h2 id="letter-salutation" class="letter-salutation">小刘：</h2>
+          <div id="letter-body" class="letter-body"></div>
+          <p id="letter-sign" class="letter-sign">—— 鲁</p>
+        </div>
+        <div class="screen-actions">
+          <button class="btn btn-primary" id="btn-to-stories" type="button">继续</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= STORIES ================= -->
+    <section id="screen-stories" class="screen screen-stories" aria-hidden="true">
+      <div class="stories-inner">
+        <header class="stories-head">
+          <span class="eyebrow">OUR YEAR · 2026</span>
+          <h2 class="stories-title">这一年</h2>
+          <p class="stories-sub">三段想一直记住的小事</p>
+        </header>
+        <div id="stories-list" class="stories-list"></div>
+        <div class="screen-actions stories-actions">
+          <button class="btn btn-primary" id="btn-to-main" type="button">去看你的星河</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= SNOW TRANSITION ================= -->
+    <div id="snow-transition" class="snow-transition" aria-hidden="true">
+      <canvas id="snow-canvas"></canvas>
+    </div>
+
+    <!-- ================= MAIN ================= -->
+    <main id="screen-main" class="screen screen-main" aria-hidden="true">
+      <canvas id="scene-canvas" aria-hidden="true"></canvas>
+      <div class="fx-vignette" aria-hidden="true"></div>
+      <canvas id="fireworks-canvas" class="fireworks-canvas" aria-hidden="true"></canvas>
+
+      <div id="photo-stage" class="photo-stage" aria-hidden="true">
+        <div id="photo-ring" class="photo-ring"></div>
+      </div>
+      <p id="photo-hint" class="photo-hint" aria-hidden="true">左右拖动 · 轻点照片看故事</p>
+
+      <header class="main-head">
+        <div class="main-title">
+          <span class="eyebrow">MERRY CHRISTMAS</span>
+          <h2>小刘的星河圣诞</h2>
+        </div>
+        <div class="main-tools">
+          <button id="music-btn" class="icon-btn" type="button" aria-label="背景音乐" title="背景音乐">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          </button>
+          <button id="settings-btn" class="icon-btn" type="button" aria-label="星河设置" title="星河设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="main-hint" class="main-hint">拖动旋转 · 轻点撒星光</div>
+
+      <footer class="main-foot">
+        <div class="main-cta">
+          <button id="replay-btn" class="btn btn-ghost btn-small" type="button">重播</button>
+          <button id="scatter-btn" class="btn btn-primary" type="button">星云散开</button>
+        </div>
+      </footer>
+
+      <div id="finale" class="finale" aria-hidden="true">
+        <div class="finale-inner">
+          <div class="finale-star" aria-hidden="true">✦</div>
+          <p id="finale-to" class="finale-to"></p>
+          <h2 id="finale-text" class="finale-text"></h2>
+          <p id="finale-sign" class="finale-sign"></p>
+          <button id="finale-close" class="btn btn-ghost btn-small" type="button">继续看看照片</button>
+        </div>
+      </div>
+
+      <div id="main-fallback" class="main-fallback" hidden>
+        <span class="eyebrow">MERRY CHRISTMAS</span>
+        <h2>小刘的星河圣诞</h2>
+        <div id="fallback-grid" class="fallback-grid"></div>
+        <p id="fallback-blessing" class="fallback-blessing"></p>
+      </div>
+    </main>
+
+    <!-- ================= SETTINGS SHEET ================= -->
+    <aside id="settings-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-backdrop" data-close="settings"></div>
+      <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="星河设置">
+        <div class="sheet-head">
+          <div>
+            <span class="eyebrow">CUSTOMIZE</span>
+            <h3>星河设置</h3>
+          </div>
+          <button class="icon-btn" type="button" data-close="settings" aria-label="关闭设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label"><span>主题颜色</span><span class="setting-value" id="theme-name">玫瑰金红</span></div>
+          <div class="theme-swatches" id="theme-swatches"></div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label"><span>展示模式</span><span class="setting-value" id="mode-name">圣诞树</span></div>
+          <div class="segmented" id="mode-seg" role="group" aria-label="展示模式">
+            <button type="button" data-mode="tree" class="is-active">圣诞树</button>
+            <button type="button" data-mode="float">星光漂浮</button>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label"><span>星光粒子</span><output class="setting-value" id="particle-out" for="particle-range">9000</output></div>
+          <input id="particle-range" class="range" type="range" min="3000" max="20000" step="500" value="9000">
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label"><span>礼物盒数量</span><output class="setting-value" id="gift-out" for="gift-range">5</output></div>
+          <input id="gift-range" class="range" type="range" min="0" max="10" step="1" value="5">
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label"><span>彩球数量</span><output class="setting-value" id="bauble-out" for="bauble-range">36</output></div>
+          <input id="bauble-range" class="range" type="range" min="0" max="60" step="1" value="36">
+        </div>
+
+        <button id="settings-reset" class="text-btn" type="button">恢复默认</button>
+        <p class="sheet-note">星光与礼物会即时变化，调好后收起这页就好。</p>
+      </div>
+    </aside>
+
+    <!-- ================= MUSIC SHEET ================= -->
+    <aside id="music-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-backdrop" data-close="music"></div>
+      <div class="sheet-panel music-panel" role="dialog" aria-modal="true" aria-label="背景音乐">
+        <div class="sheet-head">
+          <div>
+            <span class="eyebrow">NOW PLAYING</span>
+            <h3>背景音乐</h3>
+          </div>
+          <button class="icon-btn" type="button" data-close="music" aria-label="关闭音乐面板">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
+        </div>
+        <div id="music-list" class="music-list"></div>
+        <div class="music-controls">
+          <button id="music-toggle" class="btn btn-ghost btn-small" type="button">暂停</button>
+          <button id="music-next" class="btn btn-ghost btn-small" type="button">下一首</button>
+        </div>
+        <p class="sheet-note" id="music-note">轻触任意一首即可切换。</p>
+      </div>
+    </aside>
+
+    <!-- ================= PHOTO MODAL ================= -->
+    <div id="photo-modal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="photo-modal-caption">
+      <div class="modal-backdrop" data-close="photo"></div>
+      <div class="modal-card">
+        <button class="icon-btn modal-close" type="button" data-close="photo" aria-label="关闭照片">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
+        <div class="modal-photo-wrap">
+          <img id="photo-modal-img" alt="">
+        </div>
+        <div class="modal-text-wrap">
+          <span class="eyebrow" id="photo-modal-count">MEMORY 01 / 09</span>
+          <p class="modal-caption" id="photo-modal-caption"></p>
+          <div class="modal-nav">
+            <button id="photo-prev" class="btn btn-ghost btn-small" type="button">上一张</button>
+            <button id="photo-next" class="btn btn-ghost btn-small" type="button">下一张</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tap-sparkles" class="tap-sparkles" aria-hidden="true"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <noscript><div class="noscript">请开启 JavaScript 来打开这份圣诞礼物。</div></noscript>
+  </div>
+
+  <script src="js/data.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

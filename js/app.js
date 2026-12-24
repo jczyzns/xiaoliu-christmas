@@ -1,6 +1,7 @@
 import { initIntro } from './intro.js';
 import { AudioManager } from './audio.js';
 import { Fireworks2D } from './fireworks.js';
+import { ParticleBlessing } from './show.js';
 import { THEMES, DEFAULT_SETTINGS, getTheme, applyThemeToCss } from './themes.js';
 
 const DATA = window.GIFT;
@@ -33,7 +34,12 @@ const el = {
   snowCanvas: $('#snow-canvas'),
   mainScreen: $('#screen-main'),
   sceneCanvas: $('#scene-canvas'),
+  skyFx: $('#sky-fx'),
   fireworksCanvas: $('#fireworks-canvas'),
+  showCanvas: $('#show-canvas'),
+  showCountdown: $('#show-countdown'),
+  showCountdownNum: $('#show-countdown-num'),
+  fireworksShowBtn: $('#fireworks-show-btn'),
   photoStage: $('#photo-stage'),
   photoRing: $('#photo-ring'),
   photoHint: $('#photo-hint'),
@@ -79,8 +85,16 @@ const el = {
 
 const audio = new AudioManager(DATA.tracks);
 const fireworks = new Fireworks2D(el.fireworksCanvas);
+const particleBlessing = new ParticleBlessing(el.showCanvas);
 const settings = { ...DEFAULT_SETTINGS };
 let intro = null;
+let meteorTimer = 0;
+let reduceMotion = false;
+try {
+  reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+} catch (e) {
+  reduceMotion = false;
+}
 
 const ui = {
   current: 'intro',
@@ -96,6 +110,9 @@ const ui = {
   mainStage: 'idle', // idle | scattering | scattered
   mainBusy: false,
   seqToken: 0,
+  showRunning: false,
+  showToken: 0,
+  showRestoreFinale: false,
   ringShown: false,
   ringAngle: 0,
   ringAuto: 0.12,
@@ -437,6 +454,7 @@ async function enterMain() {
     } catch (e) {
       /* ignore */
     }
+    startSkyMeteors();
   } else {
     showFallback();
   }
@@ -452,6 +470,7 @@ async function enterMain() {
 }
 
 function showFallback() {
+  stopSkyMeteors();
   el.mainScreen.classList.add('is-fallback');
   if (el.mainFallback) el.mainFallback.hidden = false;
   updateCta();
@@ -600,6 +619,7 @@ function updateModeAvailability() {
 }
 
 async function startScatterSequence() {
+  if (ui.showRunning) cancelFireworksShow(false);
   if (ui.mainBusy || ui.mainStage !== 'idle' || !ui.scene || ui.sceneFailed) return;
   ui.mainBusy = true;
   ui.mainStage = 'scattering';
@@ -631,6 +651,7 @@ async function startScatterSequence() {
 }
 
 async function startFireworksAgain() {
+  if (ui.showRunning) cancelFireworksShow(false);
   if (ui.mainBusy || ui.mainStage !== 'scattered' || !ui.scene || ui.sceneFailed) return;
   ui.mainBusy = true;
   const token = ++ui.seqToken;
@@ -654,7 +675,164 @@ function showFinale(show) {
   el.finale.setAttribute('aria-hidden', String(!show));
 }
 
+/* ============================================================
+   ambient sky: occasional shooting stars
+   ============================================================ */
+
+function spawnShootingStar() {
+  if (!el.skyFx || reduceMotion || document.hidden || !ui.mainActive) return;
+  const star = document.createElement('span');
+  star.className = 'shooting-star';
+  const startX = 4 + Math.random() * 66;
+  const startY = 5 + Math.random() * 27;
+  const angle = 18 + Math.random() * 16;
+  const dist = 40 + Math.random() * 28;
+  const duration = 0.95 + Math.random() * 0.55;
+  star.style.left = `${startX.toFixed(2)}%`;
+  star.style.top = `${startY.toFixed(2)}%`;
+  star.style.setProperty('--angle', `${angle.toFixed(1)}deg`);
+  star.style.setProperty('--dist', `${dist.toFixed(0)}vmin`);
+  star.style.animationDuration = `${duration.toFixed(2)}s`;
+  star.addEventListener('animationend', () => star.remove(), { once: true });
+  el.skyFx.appendChild(star);
+  window.setTimeout(() => star.remove(), 2600);
+}
+
+function startSkyMeteors() {
+  if (meteorTimer || reduceMotion) return;
+  const loop = () => {
+    spawnShootingStar();
+    meteorTimer = window.setTimeout(loop, 3800 + Math.random() * 5000);
+  };
+  meteorTimer = window.setTimeout(loop, 1400 + Math.random() * 1400);
+}
+
+function stopSkyMeteors() {
+  if (meteorTimer) window.clearTimeout(meteorTimer);
+  meteorTimer = 0;
+  if (el.skyFx) el.skyFx.innerHTML = '';
+}
+
+/* ============================================================
+   lightweight fireworks show (started from the settings sheet)
+   ============================================================ */
+
+function hideShowCountdown() {
+  if (!el.showCountdown) return;
+  el.showCountdown.classList.remove('is-visible');
+  el.showCountdown.setAttribute('aria-hidden', 'true');
+}
+
+function cancelFireworksShow(restoreFinale = false) {
+  if (!ui.showRunning) return;
+  ui.showToken++;
+  ui.showRunning = false;
+  if (ui.scene) {
+    try {
+      ui.scene.stopFireworksShow();
+    } catch (e) {
+      /* ignore */
+    }
+  }
+  try {
+    particleBlessing.stop(false);
+  } catch (e) {
+    /* ignore */
+  }
+  hideShowCountdown();
+  el.mainScreen.classList.remove('is-showing');
+  if (el.fireworksShowBtn) el.fireworksShowBtn.disabled = false;
+  if (restoreFinale && ui.showRestoreFinale && ui.mainStage === 'scattered' && !ui.mainBusy) {
+    showFinale(true);
+  }
+  ui.showRestoreFinale = false;
+  updateSettingsUI();
+}
+
+async function runShowCountdown(token) {
+  if (!el.showCountdown) return true;
+  el.showCountdown.classList.add('is-visible');
+  el.showCountdown.setAttribute('aria-hidden', 'false');
+  for (let n = 3; n >= 1; n--) {
+    if (token !== ui.showToken) return false;
+    if (el.showCountdownNum) {
+      el.showCountdownNum.textContent = String(n);
+      el.showCountdownNum.classList.remove('is-pop');
+      void el.showCountdownNum.offsetWidth;
+      el.showCountdownNum.classList.add('is-pop');
+    }
+    audio.tap();
+    await wait(820);
+  }
+  if (token !== ui.showToken) return false;
+  hideShowCountdown();
+  return true;
+}
+
+async function startFireworksShow() {
+  if (ui.showRunning) return;
+  if (!ui.mainActive || ui.transitionActive || !ui.sceneReady || ui.sceneFailed || !ui.scene) {
+    toast('星河还在点亮，稍等一下再放烟花');
+    return;
+  }
+  if (ui.mainBusy) {
+    toast('等这一轮星河落定，再开始烟花秀');
+    return;
+  }
+  if (ui.modalOpen) closePhotoModal();
+  closeSheets();
+  ui.showRunning = true;
+  ui.showRestoreFinale = el.finale.classList.contains('is-visible');
+  const token = ++ui.showToken;
+  el.mainScreen.classList.add('is-showing');
+  showFinale(false);
+  updateSettingsUI();
+  audio.click();
+
+  try {
+    if (!(await runShowCountdown(token))) return;
+    if (token !== ui.showToken) return;
+    await ui.scene.playFireworksShow({
+      palette: getTheme(settings.themeId).firework,
+      duration: 8800,
+      onBurst: () => audio.boom(),
+    });
+    if (token !== ui.showToken) return;
+    await particleBlessing.play({
+      lines: [DATA.blessing.to, DATA.blessing.text, DATA.blessing.sign],
+      palette: getTheme(settings.themeId).firework,
+      duration: 5600,
+      maxParticles: window.innerWidth < 500 ? 800 : 950,
+      centerY: 0.45,
+    });
+    if (token !== ui.showToken) return;
+  } catch (err) {
+    if (token === ui.showToken) {
+      console.warn('[gift] fireworks show failed', err);
+      toast('烟花秀暂时放不出来，稍后再试');
+    }
+  } finally {
+    if (token === ui.showToken) {
+      ui.showRunning = false;
+      ui.showToken++;
+      try {
+        particleBlessing.stop(false);
+      } catch (e) {
+        /* ignore */
+      }
+      hideShowCountdown();
+      el.mainScreen.classList.remove('is-showing');
+      if (ui.showRestoreFinale && ui.mainStage === 'scattered' && !ui.mainBusy) {
+        showFinale(true);
+      }
+      ui.showRestoreFinale = false;
+      updateSettingsUI();
+    }
+  }
+}
+
 function replayAll() {
+  if (ui.showRunning) cancelFireworksShow(false);
   if (!ui.scene || ui.sceneFailed) return;
   ui.seqToken++;
   ui.mainBusy = false;
@@ -913,6 +1091,10 @@ function updateSettingsUI() {
   el.giftOut.textContent = String(settings.giftCount);
   el.baubleOut.textContent = String(settings.baubleCount);
   [el.particleRange, el.giftRange, el.baubleRange].forEach(updateRangeFill);
+  if (el.fireworksShowBtn) {
+    el.fireworksShowBtn.disabled = ui.showRunning || ui.transitionActive || ui.mainBusy || !ui.sceneReady || ui.sceneFailed || !ui.mainActive;
+    el.fireworksShowBtn.textContent = ui.showRunning ? '烟花秀进行中…' : '开始烟花秀';
+  }
   updateModeAvailability();
 }
 
@@ -990,24 +1172,43 @@ function toast(message, ms = 1900) {
 function tapSparkle(x, y) {
   if (!el.tapSparkles) return;
   const theme = getTheme(settings.themeId);
-  const colors = [theme.soft, theme.primary, '#fff6dc'];
-  for (let i = 0; i < 7; i++) {
+  const colors = [theme.soft, theme.primary, '#fff6dc', theme.secondary];
+  const count = reduceMotion ? 6 : 20;
+  for (let i = 0; i < count; i++) {
     const s = document.createElement('span');
     s.className = 'tap-sparkle';
-    const size = 3 + Math.random() * 5;
+    const size = 3 + Math.random() * 6.5;
     const angle = Math.random() * Math.PI * 2;
-    const dist = 18 + Math.random() * 34;
+    const dist = 26 + Math.random() * 64;
     s.style.left = `${x}px`;
     s.style.top = `${y}px`;
     s.style.width = `${size}px`;
     s.style.height = `${size}px`;
     s.style.background = colors[i % colors.length];
-    s.style.boxShadow = `0 0 ${8 + size}px ${colors[i % colors.length]}`;
+    s.style.boxShadow = `0 0 ${10 + size}px ${colors[i % colors.length]}`;
     s.style.setProperty('--dx', `${(Math.cos(angle) * dist).toFixed(1)}px`);
     s.style.setProperty('--dy', `${(Math.sin(angle) * dist).toFixed(1)}px`);
-    s.style.animationDelay = `${(Math.random() * 0.06).toFixed(3)}s`;
+    s.style.animationDelay = `${(Math.random() * 0.07).toFixed(3)}s`;
     el.tapSparkles.appendChild(s);
-    window.setTimeout(() => s.remove(), 900);
+    window.setTimeout(() => s.remove(), 1200);
+  }
+  if (!reduceMotion) {
+    for (let i = 0; i < 2; i++) {
+      const ring = document.createElement('span');
+      ring.className = 'tap-ring';
+      ring.style.left = `${x}px`;
+      ring.style.top = `${y}px`;
+      ring.style.animationDelay = `${i * 0.09}s`;
+      el.tapSparkles.appendChild(ring);
+      window.setTimeout(() => ring.remove(), 1000);
+    }
+  }
+  if (ui.scene && ui.sceneReady) {
+    try {
+      ui.scene.burstAt(x, y);
+    } catch (e) {
+      /* sparkle in the scene is a bonus */
+    }
   }
 }
 
@@ -1198,6 +1399,7 @@ function bindEvents() {
     if (ui.scene) ui.scene.applySettings({ ...settings });
   });
   el.settingsReset.addEventListener('click', resetSettings);
+  if (el.fireworksShowBtn) el.fireworksShowBtn.addEventListener('click', startFireworksShow);
 
   // music sheet
   el.musicToggle.addEventListener('click', () => {
@@ -1227,7 +1429,9 @@ function bindEvents() {
   // keyboard
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (ui.modalOpen) {
+      if (ui.showRunning) {
+        cancelFireworksShow(true);
+      } else if (ui.modalOpen) {
         closePhotoModal();
       } else if (el.settingsSheet.classList.contains('is-open') || el.musicSheet.classList.contains('is-open')) {
         closeSheets();

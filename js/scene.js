@@ -72,15 +72,126 @@ const PARTICLE_VERT = /* glsl */ `
     gl_Position = projectionMatrix * mv;
     float tw = 0.72 + 0.28 * sin(uTime * (0.75 + aSeed * 1.8) + aSeed * 37.0);
     float size = aSize * uSizeScale * (0.85 + 0.3 * tw);
-    float scatterDim = mix(1.0, 0.68, uScatter);
-    gl_PointSize = clamp(size * scatterDim * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 56.0);
+    float scatterPulse = sin(clamp(uScatter, 0.0, 1.0) * 3.14159265);
+    float scatterDim = mix(1.0, 0.86, uScatter) * (1.0 + 0.24 * scatterPulse);
+    gl_PointSize = clamp(size * scatterDim * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 64.0);
     float g = smoothstep(0.0, 0.55, aTint);
     vec3 col = mix(uColorTop, uColorMid, g);
     col = mix(col, uColorBot, smoothstep(0.5, 1.0, aTint));
     col = mix(col, uColorAccent, step(0.93, aSeed) * 0.85);
     col = mix(col, vec3(1.0), step(0.988, aSeed) * 0.9);
     vColor = col;
-    vAlpha = uOpacity * (0.62 + 0.38 * tw) * mix(1.0, 0.62, uScatter);
+    vAlpha = uOpacity * (0.62 + 0.38 * tw) * mix(1.0, 0.86, uScatter) * (1.0 + 0.22 * scatterPulse);
+  }
+`;
+
+/* ---------- background stars, drifting snow and transient fireworks / starlight ---------- */
+
+const BG_STAR_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uPixelRatio;
+  uniform float uOpacity;
+  uniform vec3 uTint;
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute float aPhase;
+  attribute float aSpeed;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float tw = 0.68 + 0.32 * sin(uTime * aSpeed + aPhase);
+    float glint = pow(max(0.0, sin(uTime * aSpeed * 0.58 + aPhase * 1.7)), 10.0);
+    vColor = mix(aColor, uTint, 0.22) * (0.9 + glint * 1.9);
+    vAlpha = clamp(0.42 + 0.4 * tw + glint * 0.75, 0.0, 1.3) * uOpacity;
+    gl_PointSize = aSize * uPixelRatio * (0.86 + 0.28 * tw + glint * 0.7);
+  }
+`;
+
+const BG_STAR_FRAG = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    float d = length(p);
+    if (d > 0.5) discard;
+    float soft = smoothstep(0.5, 0.08, d);
+    float glow = pow(soft, 2.0);
+    if (glow < 0.006) discard;
+    gl_FragColor = vec4(vColor * (0.8 + 1.15 * soft), glow * vAlpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+const SNOW_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uPixelRatio;
+  uniform float uSizeScale;
+  uniform float uDepthScale;
+  attribute float aSize;
+  attribute float aPhase;
+  attribute float aSpeed;
+  attribute float aDrift;
+  varying float vAlpha;
+  void main() {
+    vec3 p = position;
+    p.y = mod(position.y - uTime * (0.38 + aSpeed * 0.8) + 5.5, 13.0) - 5.5;
+    p.x += sin(uTime * (0.28 + aDrift * 0.5) + aPhase) * (0.16 + aDrift * 0.55);
+    p.z += cos(uTime * (0.18 + aDrift * 0.35) + aPhase * 1.4) * 0.12;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float tw = 0.72 + 0.28 * sin(uTime * (0.5 + aSpeed * 0.7) + aPhase * 2.0);
+    vAlpha = (0.45 + 0.35 * aDrift) * tw;
+    gl_PointSize = clamp(aSize * uSizeScale * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 28.0);
+  }
+`;
+
+const SNOW_FRAG = /* glsl */ `
+  uniform vec3 uSnowColor;
+  varying float vAlpha;
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    float d = length(p);
+    if (d > 0.5) discard;
+    float soft = smoothstep(0.5, 0.05, d);
+    float glow = pow(soft, 1.8);
+    if (glow < 0.008) discard;
+    vec3 col = mix(vec3(1.0), uSnowColor, 0.42) * (0.85 + 0.7 * soft);
+    gl_FragColor = vec4(col, glow * vAlpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+const FX_VERT = /* glsl */ `
+  uniform float uPixelRatio;
+  uniform float uDepthScale;
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute float aAlpha;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = clamp(aSize * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 88.0);
+    vColor = aColor;
+    vAlpha = aAlpha;
+  }
+`;
+
+const FX_FRAG = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    float d = length(p);
+    if (d > 0.5) discard;
+    float soft = smoothstep(0.5, 0.0, d);
+    float glow = pow(soft, 1.38);
+    if (glow < 0.012) discard;
+    gl_FragColor = vec4(vColor * (0.92 + 1.15 * soft), glow * vAlpha * 1.32);
+    #include <colorspace_fragment>
   }
 `;
 
@@ -214,21 +325,21 @@ function buildMainGeometry() {
     aFloat[j + 1] = 0.1 + (rnd() - 0.5) * 2 * (2.65 - 0.5 * fr);
     aFloat[j + 2] = Math.sin(fa) * fr * 0.62;
 
-    // nebula target after "星云散开"
-    const halo = rnd() < 0.32;
+    // nebula target after "星云散开" — wider and denser, closer to a field of stars
+    const halo = rnd() < 0.46;
     let nr;
     let ntheta;
     if (halo) {
-      nr = 1.5 + Math.pow(rnd(), 0.7) * 2.25;
+      nr = 1.2 + Math.pow(rnd(), 0.58) * 3.25;
       ntheta = rnd() * TAU;
     } else {
       const arm = Math.floor(rnd() * 3);
-      nr = 1.32 + Math.pow(rnd(), 0.65) * 1.95;
-      ntheta = arm * (TAU / 3) + nr * 1.15 + (rnd() - 0.5) * 0.55;
+      nr = 1.05 + Math.pow(rnd(), 0.62) * 2.95;
+      ntheta = arm * (TAU / 3) + nr * 0.92 + (rnd() - 0.5) * 0.5;
     }
     const nx = Math.cos(ntheta) * nr;
     const nz0 = Math.sin(ntheta) * nr * 0.78;
-    const ny0 = (rnd() - 0.5) * (halo ? 2.2 : 0.9);
+    const ny0 = (rnd() - 0.5) * (halo ? 2.0 + nr * 0.45 : 0.8 + nr * 0.3);
     const tilt = -0.2;
     const ny = ny0 * Math.cos(tilt) - nz0 * Math.sin(tilt) + 0.05;
     const nz = ny0 * Math.sin(tilt) + nz0 * Math.cos(tilt);
@@ -342,13 +453,16 @@ export function createGalaxyScene(canvas, initialSettings) {
   coolLight.position.set(-4, 0.2, 3);
   scene.add(coolLight);
 
-  /* ---------- distant stars ---------- */
+  /* ---------- distant twinkling stars ---------- */
   const bgGeo = new THREE.BufferGeometry();
   {
     const rnd = mulberry32(771122);
-    const n = 760;
+    const n = lowMemory ? 1050 : 1550;
     const pos = new Float32Array(n * 3);
     const col = new Float32Array(n * 3);
+    const starSize = new Float32Array(n);
+    const starPhase = new Float32Array(n);
+    const starSpeed = new Float32Array(n);
     const tmp = new THREE.Color();
     for (let i = 0; i < n; i++) {
       const j = i * 3;
@@ -359,27 +473,85 @@ export function createGalaxyScene(canvas, initialSettings) {
       if (pick < 0.55) tmp.set('#a9c7ff');
       else if (pick < 0.82) tmp.set('#eaf3ff');
       else tmp.set('#ffd9a0');
-      tmp.multiplyScalar(0.55 + rnd() * 0.45);
+      tmp.multiplyScalar(0.62 + rnd() * 0.45);
       col[j] = tmp.r;
       col[j + 1] = tmp.g;
       col[j + 2] = tmp.b;
+      const bright = rnd() < 0.075;
+      starSize[i] = (1.3 + rnd() * 2.25) * (bright ? 1.75 : 1);
+      starPhase[i] = rnd() * TAU;
+      starSpeed[i] = 0.45 + rnd() * 1.65;
     }
     bgGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    bgGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    bgGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+    bgGeo.setAttribute('aSize', new THREE.BufferAttribute(starSize, 1));
+    bgGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase, 1));
+    bgGeo.setAttribute('aSpeed', new THREE.BufferAttribute(starSpeed, 1));
   }
-  const bgMat = new THREE.PointsMaterial({
-    size: 0.075,
-    map: softTex,
+  const bgStarUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: renderer.getPixelRatio() },
+    uOpacity: { value: 1 },
+    uTint: { value: new THREE.Color(theme.soft) },
+  };
+  const bgMat = new THREE.ShaderMaterial({
+    uniforms: bgStarUniforms,
+    vertexShader: BG_STAR_VERT,
+    fragmentShader: BG_STAR_FRAG,
     transparent: true,
-    opacity: 0.86,
-    vertexColors: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    sizeAttenuation: true,
   });
   const bgStars = new THREE.Points(bgGeo, bgMat);
   bgStars.frustumCulled = false;
+  bgStars.renderOrder = 0;
   scene.add(bgStars);
+
+  /* ---------- gentle drifting snow ---------- */
+  const snowGeo = new THREE.BufferGeometry();
+  {
+    const rnd = mulberry32(447711);
+    const n = lowMemory ? 220 : 380;
+    const pos = new Float32Array(n * 3);
+    const sizes = new Float32Array(n);
+    const phases = new Float32Array(n);
+    const speeds = new Float32Array(n);
+    const drifts = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const j = i * 3;
+      pos[j] = (rnd() * 2 - 1) * 8.2;
+      pos[j + 1] = -5.5 + rnd() * 13.0;
+      pos[j + 2] = -9 + rnd() * 14;
+      sizes[i] = 0.85 + rnd() * 1.65 + (rnd() < 0.18 ? 0.95 : 0);
+      phases[i] = rnd() * TAU;
+      speeds[i] = 0.22 + rnd() * 0.88;
+      drifts[i] = 0.14 + rnd() * 0.86;
+    }
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    snowGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    snowGeo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    snowGeo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+    snowGeo.setAttribute('aDrift', new THREE.BufferAttribute(drifts, 1));
+  }
+  const snowUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: renderer.getPixelRatio() },
+    uSizeScale: { value: 1.6 },
+    uDepthScale: { value: 12.0 },
+    uSnowColor: { value: new THREE.Color(theme.soft) },
+  };
+  const snowMat = new THREE.ShaderMaterial({
+    uniforms: snowUniforms,
+    vertexShader: SNOW_VERT,
+    fragmentShader: SNOW_FRAG,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const snowPoints = new THREE.Points(snowGeo, snowMat);
+  snowPoints.frustumCulled = false;
+  snowPoints.renderOrder = 4;
+  scene.add(snowPoints);
 
   /* ---------- main particle tree ---------- */
   const mainGeo = buildMainGeometry();
@@ -536,12 +708,14 @@ export function createGalaxyScene(canvas, initialSettings) {
         continue;
       }
       const spec = giftSpecs[i];
-      const angle = count === 1 ? 0 : lerp(-1.25, 1.25, i / (count - 1));
-      const radius = 1.64 + (i % 3) * 0.1;
+      // distribute the gifts evenly around the whole tree, not just across the front arc
+      const step = TAU / Math.max(1, count);
+      const angle = 0.34 + i * step + (count === 1 ? 0 : Math.sin(i * 1.7) * 0.035);
+      const radius = 1.72 + (i % 3) * 0.085;
       const x = Math.sin(angle) * radius;
-      const z = Math.cos(angle) * radius * 0.92;
+      const z = Math.cos(angle) * radius;
       grp.position.set(x, TREE_BASE - 0.02, z);
-      grp.rotation.y = angle * 0.75 + spec.rot;
+      grp.rotation.y = angle + spec.rot;
       grp.visible = true;
     }
   }
@@ -636,6 +810,7 @@ export function createGalaxyScene(canvas, initialSettings) {
     { x: 0.2, y: -1.3, z: -5.2, sx: 6.2, sy: 5.4, base: 0.2, colorKey: 'soft' },
   ];
   for (const spec of nebulaSpecs) {
+    spec.base *= 0.62;
     const mat = new THREE.SpriteMaterial({
       map: softTex,
       color: new THREE.Color(theme[spec.colorKey]),
@@ -652,6 +827,310 @@ export function createGalaxyScene(canvas, initialSettings) {
     nebulaGroup.add(sprite);
   }
 
+  /* ---------- transient sparkle / firework particle system ---------- */
+  const MAX_FX = lowMemory ? 2000 : 2800;
+  const fxGeo = new THREE.BufferGeometry();
+  const fxPositions = new Float32Array(MAX_FX * 3);
+  const fxColors = new Float32Array(MAX_FX * 3);
+  const fxSizes = new Float32Array(MAX_FX);
+  const fxAlphas = new Float32Array(MAX_FX);
+  fxGeo.setAttribute('position', new THREE.BufferAttribute(fxPositions, 3).setUsage(THREE.DynamicDrawUsage));
+  fxGeo.setAttribute('aColor', new THREE.BufferAttribute(fxColors, 3).setUsage(THREE.DynamicDrawUsage));
+  fxGeo.setAttribute('aSize', new THREE.BufferAttribute(fxSizes, 1).setUsage(THREE.DynamicDrawUsage));
+  fxGeo.setAttribute('aAlpha', new THREE.BufferAttribute(fxAlphas, 1).setUsage(THREE.DynamicDrawUsage));
+  fxGeo.setDrawRange(0, 0);
+  const fxUniforms = {
+    uPixelRatio: { value: renderer.getPixelRatio() },
+    uDepthScale: { value: 30.0 },
+  };
+  const fxMat = new THREE.ShaderMaterial({
+    uniforms: fxUniforms,
+    vertexShader: FX_VERT,
+    fragmentShader: FX_FRAG,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const fxPoints = new THREE.Points(fxGeo, fxMat);
+  fxPoints.frustumCulled = false;
+  fxPoints.renderOrder = 6;
+  scene.add(fxPoints);
+  const fxParticles = [];
+  const fxTmpColor = new THREE.Color();
+  const fxTmpVec = new THREE.Vector3();
+  const fxDir = new THREE.Vector3();
+  let fxLastRendered = 0;
+
+  function toFxColor(hex) {
+    fxTmpColor.set(hex);
+    return [fxTmpColor.r, fxTmpColor.g, fxTmpColor.b];
+  }
+
+  // Unproject a screen-space NDC point onto a plane in front of the tree. Using a
+  // plane keeps burst particles at a sane distance from the camera (otherwise
+  // point sizes explode when unprojecting at the near plane).
+  function fxWorldFromNdc(nx, ny, zPlane = 0.55) {
+    fxDir.set(nx, ny, 0.5).unproject(camera).sub(camera.position).normalize();
+    const dz = Math.abs(fxDir.z) < 1e-4 ? -1e-4 : fxDir.z;
+    const t = (zPlane - camera.position.z) / dz;
+    return fxTmpVec.copy(camera.position).addScaledVector(fxDir, t);
+  }
+
+  function spawnFxBurst({
+    origin,
+    colors,
+    count = 32,
+    speedMin = 0.45,
+    speedMax = 1.3,
+    lifeMin = 0.6,
+    lifeMax = 1.1,
+    sizeMin = 1.25,
+    sizeMax = 2.7,
+    gravity = 0.85,
+    drag = 1.05,
+    show = false,
+    flash = false,
+  }) {
+    const palette = colors && colors.length ? colors : [[1, 1, 1]];
+    const room = MAX_FX - fxParticles.length;
+    const n = Math.min(count, room);
+    for (let i = 0; i < n; i++) {
+      const col = palette[Math.floor(Math.random() * palette.length)];
+      const a = Math.random() * TAU;
+      const zMix = (Math.random() - 0.5) * 0.8;
+      const sp = Math.sqrt(Math.max(0, 1 - zMix * zMix));
+      const speed = flash ? 0.02 + Math.random() * 0.05 : speedMin + Math.pow(Math.random(), 0.72) * (speedMax - speedMin);
+      const life = lifeMin + Math.random() * (lifeMax - lifeMin);
+      const big = Math.random() < 0.16;
+      const size = (sizeMin + Math.random() * (sizeMax - sizeMin)) * (big ? 1.45 : 0.82);
+      fxParticles.push({
+        x: origin.x,
+        y: origin.y,
+        z: origin.z,
+        vx: Math.cos(a) * sp * speed,
+        vy: Math.sin(a) * sp * speed + (flash ? 0 : 0.05),
+        vz: zMix * speed * 0.6,
+        life,
+        maxLife: life,
+        size,
+        r: col[0],
+        g: col[1],
+        b: col[2],
+        gravity,
+        drag,
+        alpha: (flash ? 0.3 : 0.92) + Math.random() * 0.08,
+        show,
+        phase: Math.random() * TAU,
+        twinkle: flash ? 0 : Math.random() < 0.36 ? 7 + Math.random() * 9 : 0,
+      });
+    }
+  }
+
+  function updateFx(dt, now) {
+    for (let i = fxParticles.length - 1; i >= 0; i--) {
+      const p = fxParticles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        fxParticles[i] = fxParticles[fxParticles.length - 1];
+        fxParticles.pop();
+        continue;
+      }
+      const damp = Math.exp(-p.drag * dt);
+      p.vx *= damp;
+      p.vy = p.vy * damp - p.gravity * dt;
+      p.vz *= damp;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+    }
+    const count = Math.min(fxParticles.length, MAX_FX);
+    for (let i = 0; i < count; i++) {
+      const p = fxParticles[i];
+      const j = i * 3;
+      fxPositions[j] = p.x;
+      fxPositions[j + 1] = p.y;
+      fxPositions[j + 2] = p.z;
+      fxColors[j] = p.r;
+      fxColors[j + 1] = p.g;
+      fxColors[j + 2] = p.b;
+      fxSizes[i] = p.size;
+      const k = Math.max(0, p.life / p.maxLife);
+      let a = p.alpha * Math.pow(k, 0.74);
+      if (p.twinkle) a *= 0.55 + 0.45 * Math.sin(now * p.twinkle + p.phase);
+      fxAlphas[i] = a;
+    }
+    fxGeo.setDrawRange(0, count);
+    if (count > 0 || fxLastRendered > 0) {
+      fxGeo.attributes.position.needsUpdate = true;
+      fxGeo.attributes.aColor.needsUpdate = true;
+      fxGeo.attributes.aSize.needsUpdate = true;
+      fxGeo.attributes.aAlpha.needsUpdate = true;
+    }
+    fxLastRendered = count;
+  }
+
+  const fxShow = {
+    active: false,
+    start: 0,
+    next: 0,
+    bursts: [],
+    resolve: null,
+    onBurst: null,
+    duration: 0,
+    colors: [],
+  };
+
+  const SHOW_BURST_SPECS = [
+    { time: 140, nx: -0.46, ny: 0.38, group: 0 },
+    { time: 800, nx: 0.48, ny: 0.34, group: 1 },
+    { time: 1460, nx: 0.02, ny: 0.6, group: 2 },
+    { time: 2100, nx: -0.3, ny: 0.5, group: 3 },
+    { time: 2740, nx: 0.31, ny: 0.52, group: 0 },
+    { time: 3380, nx: -0.56, ny: 0.22, group: 1 },
+    { time: 4020, nx: 0.57, ny: 0.2, group: 2 },
+    { time: 4660, nx: -0.1, ny: 0.32, group: 3 },
+    { time: 5300, nx: 0.14, ny: 0.66, group: 0 },
+    { time: 5940, nx: -0.4, ny: 0.62, group: 1 },
+    { time: 6580, nx: 0.42, ny: 0.56, group: 2 },
+    { time: 7100, nx: 0.0, ny: 0.4, group: 3 },
+  ];
+
+  function finishFireworksShow(done) {
+    if (!fxShow.active) return;
+    fxShow.active = false;
+    const resolve = fxShow.resolve;
+    fxShow.resolve = null;
+    if (resolve) resolve(!!done);
+  }
+
+  function stopFireworksShow() {
+    if (!fxShow.active) return;
+    finishFireworksShow(false);
+    for (let i = fxParticles.length - 1; i >= 0; i--) {
+      if (fxParticles[i].show) {
+        fxParticles[i] = fxParticles[fxParticles.length - 1];
+        fxParticles.pop();
+      }
+    }
+  }
+
+  function playFireworksShow({ palette = theme.firework, duration = 8800, onBurst = null } = {}) {
+    stopFireworksShow();
+    return new Promise((resolve) => {
+      fxShow.active = true;
+      fxShow.start = performance.now();
+      fxShow.next = 0;
+      fxShow.resolve = resolve;
+      fxShow.onBurst = typeof onBurst === 'function' ? onBurst : null;
+      fxShow.duration = duration;
+      const source = palette && palette.length ? palette : theme.firework;
+      fxShow.colors = source.map(toFxColor);
+      fxShow.bursts = SHOW_BURST_SPECS.map((b) => ({ ...b }));
+    });
+  }
+
+  function tickFireworksShow(now) {
+    if (!fxShow.active) return;
+    const elapsed = now - fxShow.start;
+    while (fxShow.next < fxShow.bursts.length && elapsed >= fxShow.bursts[fxShow.next].time) {
+      const b = fxShow.bursts[fxShow.next];
+      const origin = fxWorldFromNdc(b.nx, b.ny, 0.55).clone();
+      const colors = fxShow.colors.length ? fxShow.colors : [toFxColor('#ffffff')];
+      const burstColors = [
+        colors[b.group % colors.length],
+        colors[Math.floor(Math.random() * colors.length)],
+      ];
+      spawnFxBurst({
+        origin,
+        colors: burstColors,
+        count: lowMemory ? 112 : 150,
+        speedMin: 1.55,
+        speedMax: 3.0,
+        lifeMin: 1.25,
+        lifeMax: 2.2,
+        sizeMin: 1.85,
+        sizeMax: 3.9,
+        gravity: 0.85,
+        drag: 0.9,
+        show: true,
+      });
+      spawnFxBurst({
+        origin,
+        colors: [toFxColor('#fff4d6'), toFxColor(theme.soft)],
+        count: lowMemory ? 26 : 34,
+        speedMin: 0.35,
+        speedMax: 1.25,
+        lifeMin: 1.7,
+        lifeMax: 2.6,
+        sizeMin: 1.2,
+        sizeMax: 2.7,
+        gravity: 0.35,
+        drag: 1.1,
+        show: true,
+      });
+      spawnFxBurst({
+        origin,
+        colors: [toFxColor('#ffffff'), burstColors[0], toFxColor(theme.soft)],
+        count: 7,
+        speedMin: 0.01,
+        speedMax: 0.14,
+        lifeMin: 0.5,
+        lifeMax: 0.85,
+        sizeMin: 10,
+        sizeMax: 16,
+        gravity: 0,
+        drag: 2,
+        show: true,
+        flash: true,
+      });
+      if (fxShow.onBurst) {
+        try {
+          fxShow.onBurst(b, fxShow.next);
+        } catch (e) {
+          /* sound is optional */
+        }
+      }
+      fxShow.next++;
+    }
+    if (elapsed >= fxShow.duration) finishFireworksShow(true);
+  }
+
+  function burstAt(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
+    const origin = fxWorldFromNdc(nx, ny, 0.55).clone();
+    spawnFxBurst({
+      origin,
+      colors: [toFxColor(theme.colors[0]), toFxColor(theme.primary), toFxColor(theme.secondary), toFxColor('#ffffff')],
+      count: lowMemory ? 42 : 60,
+      speedMin: 0.55,
+      speedMax: 1.55,
+      lifeMin: 0.65,
+      lifeMax: 1.15,
+      sizeMin: 1.5,
+      sizeMax: 3.5,
+      gravity: 0.9,
+      drag: 1.25,
+    });
+    spawnFxBurst({
+      origin,
+      colors: [toFxColor('#ffffff'), toFxColor(theme.soft), toFxColor(theme.primary)],
+      count: 7,
+      speedMin: 0.02,
+      speedMax: 0.15,
+      lifeMin: 0.3,
+      lifeMax: 0.5,
+      sizeMin: 4.5,
+      sizeMax: 7.5,
+      gravity: 0,
+      drag: 2.2,
+      flash: true,
+    });
+  }
+
   /* ---------- colors ---------- */
   function applyThemeColors() {
     for (const mat of [mainMat, miniMat]) {
@@ -660,6 +1139,8 @@ export function createGalaxyScene(canvas, initialSettings) {
       mat.uniforms.uColorBot.value.set(theme.colors[2]);
       mat.uniforms.uColorAccent.value.set(theme.colors[3]);
     }
+    bgStarUniforms.uTint.value.set(theme.soft);
+    snowUniforms.uSnowColor.value.set(theme.soft);
     recolorOrnaments();
     giftSlotMats.forEach((mat, idx) => {
       const slot = [1, 2, 3, 0][idx];
@@ -699,8 +1180,12 @@ export function createGalaxyScene(canvas, initialSettings) {
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    mainMat.uniforms.uPixelRatio.value = renderer.getPixelRatio();
-    miniMat.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+    const pixelRatio = renderer.getPixelRatio();
+    mainMat.uniforms.uPixelRatio.value = pixelRatio;
+    miniMat.uniforms.uPixelRatio.value = pixelRatio;
+    bgStarUniforms.uPixelRatio.value = pixelRatio;
+    snowUniforms.uPixelRatio.value = pixelRatio;
+    fxUniforms.uPixelRatio.value = pixelRatio;
   }
   fitCamera();
   applyThemeColors();
@@ -831,8 +1316,13 @@ export function createGalaxyScene(canvas, initialSettings) {
       }
     }
     mainMat.uniforms.uScatter.value = state.scatter;
-    mainMat.uniforms.uTime.value = now / 1000;
-    miniMat.uniforms.uTime.value = now / 1000;
+    const timeSec = now / 1000;
+    mainMat.uniforms.uTime.value = timeSec;
+    miniMat.uniforms.uTime.value = timeSec;
+    bgStarUniforms.uTime.value = timeSec;
+    snowUniforms.uTime.value = timeSec;
+    tickFireworksShow(now);
+    updateFx(dt, now);
 
     // rotation
     const rotatingSlowly = state.scatter > 0.01;
@@ -865,10 +1355,10 @@ export function createGalaxyScene(canvas, initialSettings) {
     const appear = smoothstep(0.56, 1.0, state.scatter);
     if (appear > 0.001) {
       miniGroup.visible = true;
-      miniGroup.scale.setScalar((0.0001 + appear * appear) * 1.12);
+      miniGroup.scale.setScalar((0.0001 + appear * appear) * 1.32);
       miniMat.uniforms.uOpacity.value = appear;
       miniStarMat.opacity = appear;
-      miniHaloMat.opacity = appear * 0.24;
+      miniHaloMat.opacity = appear * 0.3;
     } else if (miniGroup.visible) {
       miniGroup.visible = false;
     }
@@ -911,8 +1401,12 @@ export function createGalaxyScene(canvas, initialSettings) {
     setDragging(v) {
       state.isDragging = !!v;
     },
+    burstAt,
+    playFireworksShow,
+    stopFireworksShow,
     resize: fitCamera,
     dispose() {
+      stopFireworksShow();
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);

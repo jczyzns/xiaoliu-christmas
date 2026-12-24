@@ -53,6 +53,11 @@ export function initIntro({ canvas, starButton, onStar }) {
   let treeH = 0;
   let glints = [];
   let snow = [];
+  let twinkleStars = [];
+  let crystalFlakes = [];
+  let meteors = [];
+  let nextMeteorAt = 2.4;
+  let elapsed = 0;
   let raf = 0;
   let running = false;
   let startTime = 0;
@@ -595,11 +600,50 @@ export function initIntro({ canvas, starButton, onStar }) {
     }
   }
 
+  function buildSkyFx() {
+    const rnd = mulberry32(481516);
+    const starCount = reduceMotion ? 60 : W < 480 ? 96 : 142;
+    twinkleStars = [];
+    for (let i = 0; i < starCount; i++) {
+      const bright = rnd() < 0.15;
+      twinkleStars.push({
+        x: (0.012 + rnd() * 0.976) * W,
+        y: (0.012 + Math.pow(rnd(), 1.18) * 0.8) * H,
+        r: (0.52 + rnd() * 1.15) * (bright ? 1.95 : 1) * Math.max(0.78, S),
+        p: rnd() * TAU,
+        sp: 0.42 + rnd() * 1.65,
+        bright,
+        warm: rnd() < 0.3,
+        a: 0.2 + rnd() * 0.52,
+      });
+    }
+
+    crystalFlakes = [];
+    const crystalCount = reduceMotion ? 5 : 9;
+    for (let i = 0; i < crystalCount; i++) {
+      crystalFlakes.push({
+        x: rnd(),
+        y: rnd(),
+        d: rnd(),
+        p: rnd() * TAU,
+        sp: 0.42 + rnd() * 0.62,
+        r: (6 + rnd() * 11) * Math.max(0.74, S),
+        rot: rnd() * TAU,
+        spin: (rnd() - 0.5) * 0.16,
+        alpha: 0.07 + rnd() * 0.11,
+      });
+    }
+
+    meteors = [];
+    nextMeteorAt = elapsed + (reduceMotion ? 1e9 : 1.9 + rnd() * 2.4);
+  }
+
   function build() {
     layout();
     buildBackground();
     buildTreeArt();
     buildSnow();
+    buildSkyFx();
     starPx.x = OX + cx * S;
     starPx.y = OY + starY * S;
     if (starButton) {
@@ -620,6 +664,26 @@ export function initIntro({ canvas, starButton, onStar }) {
     const ctx2 = ctx;
     ctx2.save();
     ctx2.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    // small motes of light orbiting the star
+    ctx2.save();
+    ctx2.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 6; i++) {
+      const a = t * 0.28 + i * (TAU / 6);
+      const orbit = (34 + 6 * Math.sin(t * 1.25 + i * 1.7)) * S;
+      const mx = sx + Math.cos(a) * orbit;
+      const my = sy + Math.sin(a) * orbit * 0.62;
+      const mr = (2.2 + 1.2 * Math.sin(t * 1.8 + i)) * Math.max(0.7, S);
+      const mg = ctx2.createRadialGradient(mx, my, 0, mx, my, mr * 3.4);
+      mg.addColorStop(0, 'rgba(255, 249, 228, 0.82)');
+      mg.addColorStop(0.32, 'rgba(255, 222, 158, 0.34)');
+      mg.addColorStop(1, 'rgba(255, 214, 140, 0)');
+      ctx2.fillStyle = mg;
+      ctx2.beginPath();
+      ctx2.arc(mx, my, mr * 3.4, 0, TAU);
+      ctx2.fill();
+    }
+    ctx2.restore();
 
     // soft halo
     const halo = ctx2.createRadialGradient(sx, sy, 0, sx, sy, 112 * S * pulse);
@@ -681,13 +745,164 @@ export function initIntro({ canvas, starButton, onStar }) {
     ctx2.restore();
   }
 
+  function drawTwinkleStars(t) {
+    if (!twinkleStars.length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const s of twinkleStars) {
+      const tw = 0.5 + 0.5 * Math.sin(t * s.sp + s.p);
+      const slow = 0.86 + 0.14 * Math.sin(t * 0.6 + s.p * 1.9);
+      const a = Math.min(1, s.a * (0.26 + 0.74 * tw) * slow);
+      const rgb = s.warm ? '255, 227, 186' : '207, 228, 255';
+      if (s.bright) {
+        const rad = s.r * 7.4;
+        const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, rad);
+        g.addColorStop(0, `rgba(255, 251, 238, ${(a * 0.95).toFixed(3)})`);
+        g.addColorStop(0.3, `rgba(${rgb}, ${(a * 0.34).toFixed(3)})`);
+        g.addColorStop(1, `rgba(${rgb}, 0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, rad, 0, TAU);
+        ctx.fill();
+        const ray = rad * (0.64 + 0.46 * tw);
+        ctx.strokeStyle = `rgba(255, 250, 235, ${(a * 0.6).toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.55, 0.8 * Math.max(0.75, S));
+        ctx.beginPath();
+        ctx.moveTo(s.x - ray, s.y);
+        ctx.lineTo(s.x + ray, s.y);
+        ctx.moveTo(s.x, s.y - ray * 0.72);
+        ctx.lineTo(s.x, s.y + ray * 0.72);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = `rgba(${rgb}, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, Math.max(0.28, s.r * (0.72 + 0.45 * tw)), 0, TAU);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawCrystals(t) {
+    if (!crystalFlakes.length) return;
+    ctx.save();
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    for (const f of crystalFlakes) {
+      const yNorm = (((f.y + t * (0.007 + f.d * 0.016) * f.sp) % 1) + 1) % 1;
+      const xBase = f.x * W + Math.sin(t * 0.2 * f.sp + f.p) * (10 + f.d * 28) * Math.max(0.72, S);
+      const x = ((xBase % W) + W) % W;
+      const y = yNorm * H;
+      const edge = Math.min(1, yNorm * 10) * Math.min(1, (1 - yNorm) * 10);
+      const a = f.alpha * edge * (0.72 + 0.28 * Math.sin(t * 0.7 + f.p));
+      if (a < 0.008) continue;
+      const r = f.r * (0.82 + 0.15 * Math.sin(t * 0.4 + f.p));
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(f.rot + t * f.spin);
+      ctx.strokeStyle = `rgba(204, 227, 255, ${a.toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.5, 0.7 * Math.max(0.72, S));
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const ang = i * (TAU / 6);
+        const dx = Math.cos(ang) * r;
+        const dy = Math.sin(ang) * r;
+        ctx.moveTo(0, 0);
+        ctx.lineTo(dx, dy);
+        for (const fk of [0.45, 0.74]) {
+          const bx = dx * fk;
+          const by = dy * fk;
+          const bl = r * 0.23;
+          for (const side of [-1, 1]) {
+            const ba = ang + side * 0.62;
+            ctx.moveTo(bx, by);
+            ctx.lineTo(bx - Math.cos(ba) * bl, by - Math.sin(ba) * bl);
+          }
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function spawnMeteor(t) {
+    const dir = Math.random() < 0.68 ? 1 : -1;
+    const angle = ((22 + Math.random() * 16) * Math.PI) / 180;
+    const speed = (380 + Math.random() * 250) * Math.max(0.76, Math.min(1.22, S + 0.32));
+    const startX = dir > 0 ? (-0.06 + Math.random() * 0.62) * W : (1.06 - Math.random() * 0.62) * W;
+    const startY = (0.03 + Math.random() * 0.27) * H;
+    meteors.push({
+      x: startX,
+      y: startY,
+      vx: Math.cos(angle) * speed * dir,
+      vy: Math.sin(angle) * speed,
+      t0: t,
+      life: 0.86 + Math.random() * 0.48,
+      len: (68 + Math.random() * 84) * Math.max(0.72, S),
+      warm: Math.random() < 0.35,
+    });
+    nextMeteorAt = t + 4.1 + Math.random() * 5.2;
+  }
+
+  function drawMeteors(t) {
+    if (t >= nextMeteorAt) spawnMeteor(t);
+    if (!meteors.length) return;
+    ctx.save();
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    for (let i = meteors.length - 1; i >= 0; i--) {
+      const m = meteors[i];
+      const age = t - m.t0;
+      if (age < 0) continue;
+      if (age > m.life) {
+        meteors.splice(i, 1);
+        continue;
+      }
+      const k = age / m.life;
+      const headX = m.x + m.vx * age;
+      const headY = m.y + m.vy * age;
+      const sp = Math.hypot(m.vx, m.vy) || 1;
+      const ux = m.vx / sp;
+      const uy = m.vy / sp;
+      const tailX = headX - ux * m.len;
+      const tailY = headY - uy * m.len;
+      const fade = Math.min(1, k * 5) * Math.pow(1 - k, 1.15);
+      const rgb = m.warm ? '255, 235, 206' : '210, 232, 255';
+      const g = ctx.createLinearGradient(headX, headY, tailX, tailY);
+      g.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * fade).toFixed(3)})`);
+      g.addColorStop(0.15, `rgba(${rgb}, ${(0.62 * fade).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.strokeStyle = g;
+      ctx.lineWidth = (1.15 + 0.75 * (1 - k)) * Math.max(0.72, S);
+      ctx.beginPath();
+      ctx.moveTo(headX, headY);
+      ctx.lineTo(tailX, tailY);
+      ctx.stroke();
+      const hr = 2.3 * Math.max(0.72, S);
+      const hg = ctx.createRadialGradient(headX, headY, 0, headX, headY, hr * 3.6);
+      hg.addColorStop(0, `rgba(255, 255, 255, ${(0.9 * fade).toFixed(3)})`);
+      hg.addColorStop(0.38, `rgba(${rgb}, ${(0.34 * fade).toFixed(3)})`);
+      hg.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = hg;
+      ctx.beginPath();
+      ctx.arc(headX, headY, hr * 3.6, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   function frame(now) {
     if (!running) return;
     const t = reduceMotion ? 0 : (now - startTime) / 1000;
+    elapsed = t;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.drawImage(bgCanvas, 0, 0, W, H);
+    drawTwinkleStars(t);
+    if (!reduceMotion) drawMeteors(t);
 
     // tree
     if (treeCanvas) ctx.drawImage(treeCanvas, treeDx, treeDy, treeDw, treeDh);
@@ -747,6 +962,8 @@ export function initIntro({ canvas, starButton, onStar }) {
     }
     ctx.restore();
 
+    drawCrystals(t);
+
     // the golden star (always on top)
     drawStar(t);
 
@@ -787,6 +1004,7 @@ export function initIntro({ canvas, starButton, onStar }) {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(bgCanvas, 0, 0, W, H);
+    drawTwinkleStars(0);
     if (treeCanvas) ctx.drawImage(treeCanvas, treeDx, treeDy, treeDw, treeDh);
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -815,6 +1033,7 @@ export function initIntro({ canvas, starButton, onStar }) {
       ctx.arc(x, y, Math.max(0.3, rr), 0, TAU);
       ctx.fill();
     }
+    drawCrystals(0);
     drawStar(0);
   }
 

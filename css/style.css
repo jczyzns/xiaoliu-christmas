@@ -1049,6 +1049,44 @@ p {
     linear-gradient(180deg, rgba(2, 5, 14, 0.68) 0%, transparent 19%, transparent 78%, rgba(2, 5, 14, 0.84) 100%);
 }
 
+.sky-fx {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.shooting-star {
+  position: absolute;
+  width: clamp(78px, 18vw, 190px);
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 241, 214, 0.4) 52%, rgba(255, 255, 255, 0.95));
+  box-shadow: 0 0 8px rgba(255, 239, 206, 0.42);
+  opacity: 0;
+  transform-origin: 50% 50%;
+  animation: shootingStar 1.15s linear forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes shootingStar {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--angle)) translateX(0);
+  }
+  14% {
+    opacity: 1;
+  }
+  68% {
+    opacity: 0.84;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--angle)) translateX(var(--dist));
+  }
+}
+
 .fireworks-canvas {
   position: absolute;
   inset: 0;
@@ -1172,6 +1210,7 @@ p {
   justify-content: space-between;
   gap: 14px;
   pointer-events: none;
+  transition: opacity 0.35s ease;
 }
 
 .main-head > * {
@@ -1230,6 +1269,7 @@ p {
   justify-content: center;
   padding: 0 20px;
   pointer-events: none;
+  transition: opacity 0.35s ease;
 }
 
 .main-cta {
@@ -1251,6 +1291,21 @@ p {
 
 .screen-main.is-immersed .main-hint {
   opacity: 0;
+}
+
+.screen-main.is-showing .main-head,
+.screen-main.is-showing .main-hint,
+.screen-main.is-showing .main-foot,
+.screen-main.is-showing .photo-hint {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.screen-main.is-showing .main-head > *,
+.screen-main.is-showing .main-cta,
+.screen-main.is-showing .photo-card {
+  pointer-events: none;
 }
 
 .finale {
@@ -1324,6 +1379,88 @@ p {
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.7);
 }
 
+.show-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 11;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+
+.show-canvas.is-visible {
+  opacity: 1;
+}
+
+.show-countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.28s ease, visibility 0s linear 0.28s;
+}
+
+.show-countdown.is-visible {
+  opacity: 1;
+  visibility: visible;
+  background: radial-gradient(66% 52% at 50% 48%, rgba(2, 4, 11, 0.84) 0%, rgba(2, 4, 11, 0.6) 46%, rgba(2, 4, 11, 0.2) 78%, rgba(2, 4, 11, 0) 100%);
+  transition: opacity 0.28s ease;
+}
+
+.show-countdown-label {
+  margin-left: 0.4em;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  letter-spacing: 0.42em;
+  color: var(--accent-soft);
+  text-shadow: 0 0 18px rgba(var(--accent-rgb), 0.5);
+}
+
+.show-countdown-num {
+  display: block;
+  font-family: var(--font-script);
+  font-size: clamp(140px, 34vw, 300px);
+  line-height: 1;
+  color: #fff8ea;
+  text-shadow: 0 0 36px rgba(var(--accent-rgb), 0.9), 0 0 90px rgba(var(--accent-rgb), 0.55), 0 8px 30px rgba(0, 0, 0, 0.35);
+}
+
+.show-countdown-num.is-pop {
+  animation: showCountPop 0.82s cubic-bezier(0.2, 0.75, 0.2, 1) both;
+}
+
+@keyframes showCountPop {
+  0% {
+    opacity: 0;
+    transform: scale(1.55) rotate(-3deg);
+    filter: blur(8px);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+    filter: blur(0);
+  }
+  78% {
+    opacity: 1;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.72);
+    filter: blur(2px);
+  }
+}
+
 .main-fallback {
   position: absolute;
   inset: 0;
@@ -1378,12 +1515,15 @@ p {
 
 .screen-main.is-fallback #scene-canvas,
 .screen-main.is-fallback .fx-vignette,
+.screen-main.is-fallback .sky-fx,
 .screen-main.is-fallback .fireworks-canvas,
 .screen-main.is-fallback .photo-stage,
 .screen-main.is-fallback .photo-hint,
 .screen-main.is-fallback .main-hint,
 .screen-main.is-fallback .main-foot,
-.screen-main.is-fallback .finale {
+.screen-main.is-fallback .finale,
+.screen-main.is-fallback .show-canvas,
+.screen-main.is-fallback .show-countdown {
   display: none !important;
 }
 
@@ -1469,6 +1609,37 @@ p {
 
 .setting-block {
   margin-bottom: 20px;
+}
+
+.setting-show {
+  padding: 14px 14px 13px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 226, 180, 0.16);
+  background: linear-gradient(145deg, rgba(255, 231, 190, 0.08), rgba(255, 215, 170, 0.02));
+}
+
+.setting-show .setting-label {
+  margin-bottom: 11px;
+}
+
+.show-start-btn {
+  display: block;
+  width: 100%;
+  text-align: center;
+}
+
+.show-start-btn[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.show-note {
+  margin-top: 9px;
+  font-family: var(--font-cn);
+  font-size: 11px;
+  line-height: 1.7;
+  letter-spacing: 0.02em;
+  color: rgba(235, 232, 224, 0.52);
 }
 
 .setting-label {
@@ -1830,13 +2001,30 @@ p {
   background: #fff1c2;
   box-shadow: 0 0 10px 2px rgba(255, 214, 140, 0.8);
   opacity: 0;
-  animation: tapSparkle 0.75s ease-out forwards;
+  animation: tapSparkle 0.9s cubic-bezier(0.16, 0.8, 0.3, 1) forwards;
 }
 
 @keyframes tapSparkle {
-  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
-  25% { opacity: 1; }
-  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.9); }
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3); }
+  18% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.75); }
+}
+
+.tap-ring {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 241, 214, 0.9);
+  box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.65), inset 0 0 12px rgba(var(--accent-rgb), 0.35);
+  opacity: 0;
+  animation: tapRing 0.72s ease-out forwards;
+}
+
+@keyframes tapRing {
+  0% { opacity: 0.9; transform: scale(0.35); }
+  100% { opacity: 0; transform: scale(4.6); }
 }
 
 .toast {
@@ -2024,6 +2212,13 @@ p {
   .star-hit .star-pulse,
   .star-hit .star-pulse::after {
     animation: none !important;
+  }
+  .shooting-star,
+  .show-countdown-num.is-pop {
+    animation: none !important;
+  }
+  .shooting-star {
+    opacity: 0 !important;
   }
   .story-card {
     opacity: 1;

@@ -119,6 +119,7 @@
     <main id="screen-main" class="screen screen-main" aria-hidden="true">
       <canvas id="scene-canvas" aria-hidden="true"></canvas>
       <div class="fx-vignette" aria-hidden="true"></div>
+      <div id="sky-fx" class="sky-fx" aria-hidden="true"></div>
       <canvas id="fireworks-canvas" class="fireworks-canvas" aria-hidden="true"></canvas>
 
       <div id="photo-stage" class="photo-stage" aria-hidden="true">
@@ -158,6 +159,12 @@
           <p id="finale-sign" class="finale-sign"></p>
           <button id="finale-close" class="btn btn-ghost btn-small" type="button">继续看看照片</button>
         </div>
+      </div>
+
+      <canvas id="show-canvas" class="show-canvas" aria-hidden="true"></canvas>
+      <div id="show-countdown" class="show-countdown" aria-hidden="true">
+        <span class="show-countdown-label">FIREWORKS SHOW</span>
+        <span id="show-countdown-num" class="show-countdown-num">3</span>
       </div>
 
       <div id="main-fallback" class="main-fallback" hidden>
@@ -208,6 +215,12 @@
         <div class="setting-block">
           <div class="setting-label"><span>彩球数量</span><output class="setting-value" id="bauble-out" for="bauble-range">36</output></div>
           <input id="bauble-range" class="range" type="range" min="0" max="60" step="1" value="36">
+        </div>
+
+        <div class="setting-block setting-show">
+          <div class="setting-label"><span>烟花秀</span><span class="setting-value">3 · 2 · 1</span></div>
+          <button id="fireworks-show-btn" class="btn btn-primary btn-small show-start-btn" type="button">开始烟花秀</button>
+          <p class="show-note">倒计时结束后，放一场主题色粒子烟花，最后化成一句给你的祝福。</p>
         </div>
 
         <button id="settings-reset" class="text-btn" type="button">恢复默认</button>

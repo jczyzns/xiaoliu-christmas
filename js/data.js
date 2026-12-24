@@ -92,6 +92,10 @@ window.GIFT = {
   ],
   "tracks": [
     {
+      "src": "assets/music/daobie-shi-yijian-nanshi.mp3",
+      "title": "道别是一件难事"
+    },
+    {
       "src": "assets/music/jingle-bells.mp3",
       "title": "Jingle Bells（纯音乐）"
     },

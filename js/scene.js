@@ -1,6 +1,6 @@
 /* Reference-style galaxies for the main screen.
-   The particle tree, bloom pipeline, click spark burst, shooting stars and photo
-   fireworks are adapted from the open-source project
+   The particle tree, bloom pipeline, click spark burst and shooting stars are
+   adapted from the open-source project
    https://github.com/zwxll/galaxy-christmas-tree (zwxll, 抖音 Vvxxx1223).
    The site keeps its own flow, gifts, pearl ornaments, mini tree, DOM photo ring
    and settings, while using the reference's rendering language for the scene. */
@@ -11,7 +11,6 @@ import { TreeParticles, helixPoint } from './treeParticles.js';
 import { RibbonMesh } from './ribbonMesh.js';
 import { SparkBurst } from './sparkBurst.js';
 import { ShootingStar } from './shootingStar.js';
-import { PhotoFireworks } from './photoFireworks.js';
 import { MiniTree } from './miniTree.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -154,9 +153,7 @@ class GalaxyScene {
       active: false,
       phase: 'idle',
       countdown: 0,
-      restoreTarget: 0,
       resolve: null,
-      onSound: null,
       reducedMotion: false,
     };
 
@@ -223,20 +220,6 @@ class GalaxyScene {
     this.sparkBurst = new SparkBurst();
     this.shootingStars = [1.5, 4, 6.5].map((delay) => new ShootingStar(delay));
     this.miniTree = new MiniTree(this.theme.ref.palette);
-    this.photoFireworks = new PhotoFireworks(
-      (playing, failed, completion) => this._onPhotoFireworksChange(playing, failed, completion),
-      undefined,
-      (complete) => complete(),
-      (type, detail) => {
-        if (this._show.onSound) {
-          try {
-            this._show.onSound(type, detail);
-          } catch (e) {
-            /* sound is optional */
-          }
-        }
-      }
-    );
 
     this.scene.add(this.treeParticles.group);
     this.scene.add(this.ribbonMesh.mesh);
@@ -627,7 +610,7 @@ class GalaxyScene {
   }
 
   replay() {
-    if (this._show.active) this.stopPhotoFireworks();
+    if (this._show.active) this.stopCountdown();
     if (this.scatterTween) {
       const old = this.scatterTween;
       this.scatterTween = null;
@@ -648,9 +631,9 @@ class GalaxyScene {
     this.targetDistance = baseDist;
     this.treeParticles.setTreeVisible(true);
     this.ribbonMesh.mesh.visible = true;
-    this.photoFireworks.stop('stopped');
     this.treeParticles.uniforms.u_pulseStrength.value = 0;
     this.treeParticles.uniforms.u_countdown.value = -1;
+    this.treeParticles.uniforms.u_countdownRestore.value = 0;
   }
 
   rotateBy(dx, pointerType = 'mouse') {
@@ -698,81 +681,42 @@ class GalaxyScene {
     this.sparkAt(clientX, clientY);
   }
 
-  /* ---------------- photo fireworks show ---------------- */
+  /* ---------------- tree-particle countdown for the fireworks show ---------------- */
 
-  _onPhotoFireworksChange(playing, failed, completion) {
-    if (!this._show.active) return;
-    if (completion) {
-      this._finishPhotoShow(!failed, completion.hadPhotos);
-    } else if (!playing && failed) {
-      this._finishPhotoShow(false, false);
-    }
-  }
-
-  playPhotoFireworks(photos, options = {}) {
-    if (this._show.active) this.stopPhotoFireworks();
-    const list = Array.isArray(photos) ? photos.filter(Boolean) : [];
+  playCountdown(options = {}) {
+    if (this._show.active) this.stopCountdown();
     return new Promise((resolve) => {
       this._show.active = true;
       this._show.phase = 'gather';
       this._show.countdown = 0;
-      this._show.restoreTarget = this.targetScatter >= 0.5 ? 1 : 0;
       this._show.resolve = resolve;
-      this._show.onSound = options.onSound || null;
       this._show.reducedMotion = Boolean(options.reducedMotion);
       this.treeParticles.prepareCountdown();
       this.treeParticles.setTreeVisible(true);
       this.ribbonMesh.mesh.visible = true;
+      this.displayMode = 'tree';
+      // Fireworks always belong to the big tree homepage: gather any scattered
+      // galaxy first and re-form the tree before the particle digits start.
       this._startScatterTween(0, 900);
-      const started = this.photoFireworks.start(
-        list,
-        this._show.reducedMotion,
-        this.mobile
-      );
-      if (!started) {
-        this._finishPhotoShow(false, false);
-      }
     });
   }
 
-  _restoreTreeAfterShow() {
+  stopCountdown() {
+    if (!this._show.active) return;
+    const resolve = this._show.resolve;
+    this._show.active = false;
+    this._show.phase = 'idle';
+    this._show.countdown = 0;
+    this._show.resolve = null;
+    this._resetCountdownVisual();
+    if (resolve) resolve(false);
+  }
+
+  _resetCountdownVisual() {
     this.treeParticles.setTreeVisible(true);
     this.ribbonMesh.mesh.visible = true;
     this.treeParticles.uniforms.u_countdown.value = -1;
     this.treeParticles.uniforms.u_countdownRestore.value = 0;
-  }
-
-  _finishPhotoShow(ok, hadPhotos) {
-    if (!this._show.active) return;
-    const resolve = this._show.resolve;
-    const restoreTarget = this._show.restoreTarget;
-    this._show.active = false;
-    this._show.phase = 'idle';
-    this._show.countdown = 0;
-    this._show.resolve = null;
-    this._show.onSound = null;
-    this._restoreTreeAfterShow();
-    this._startScatterTween(restoreTarget, 1350);
-    if (resolve) resolve({ ok, hadPhotos, cancelled: false });
-  }
-
-  stopPhotoFireworks() {
-    if (!this._show.active) return;
-    const resolve = this._show.resolve;
-    const restoreTarget = this._show.restoreTarget;
-    this._show.active = false;
-    this._show.phase = 'idle';
-    this._show.countdown = 0;
-    this._show.resolve = null;
-    this._show.onSound = null;
-    try {
-      this.photoFireworks.stop('stopped');
-    } catch (e) {
-      /* ignore */
-    }
-    this._restoreTreeAfterShow();
-    this._startScatterTween(restoreTarget, 1000);
-    if (resolve) resolve({ ok: false, hadPhotos: false, cancelled: true });
   }
 
   _advanceShow(dt) {
@@ -786,22 +730,16 @@ class GalaxyScene {
         this.ribbonMesh.mesh.visible = true;
       }
     } else if (show.phase === 'countdown') {
-      show.countdown = Math.min(3, show.countdown + dt);
-      if (show.countdown >= 3) {
-        show.phase = 'photos';
-        this.treeParticles.setTreeVisible(false);
-        this.ribbonMesh.mesh.visible = false;
+      show.countdown += dt;
+      if (show.countdown >= 3.46) {
+        const resolve = show.resolve;
+        show.active = false;
+        show.phase = 'idle';
+        show.countdown = 0;
+        show.resolve = null;
+        this._resetCountdownVisual();
+        if (resolve) resolve(true);
       }
-    } else if (show.phase === 'photos') {
-      this.treeParticles.setTreeVisible(false);
-      this.ribbonMesh.mesh.visible = false;
-      this.photoFireworks.update(
-        dt,
-        true,
-        this.renderW,
-        this.renderH,
-        this.theme.primary
-      );
     }
   }
 
@@ -886,11 +824,6 @@ class GalaxyScene {
     this.quadMesh.material = this.compositeMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.postScene, this.postCamera);
-
-    if (this.photoFireworks.scene.visible) {
-      this.renderer.clearDepth();
-      this.renderer.render(this.photoFireworks.scene, this.photoFireworks.camera);
-    }
   }
 
   _updateDecor() {
@@ -905,8 +838,14 @@ class GalaxyScene {
   }
 
   _updateMiniTree(pixelScale) {
+    // The little tree is part of the two galaxy modes (星云散开 / 星光漂浮)
+    // only.  Check the *target* mode so it disappears immediately when the
+    // visitor returns to the big-tree homepage, even while the particles are
+    // still gathering.  Its palette is lerped from the same theme vectors as
+    // the big tree, so it always changes colour together with the theme.
+    const galaxyMode = this.targetScatter >= 0.5;
     const appear = smooth(0.5, 0.94, this.scatterFactor);
-    const visible = appear > 0.001 && !this._show.active;
+    const visible = galaxyMode && appear > 0.001 && !this._show.active;
     this.miniTree.group.visible = visible;
     if (visible) {
       this.miniTree.update(this.elapsed, pixelScale, appear);
@@ -958,8 +897,14 @@ class GalaxyScene {
 
       const pixelScale = (this.renderH * 0.5) / Math.tan((FOV * Math.PI) / 360);
       let countdown = -1;
+      let countdownRestore = 0;
       if (this._show.active && this._show.phase === 'countdown') {
-        countdown = Math.min(3, this._show.countdown);
+        const phase = this._show.countdown;
+        countdown = Math.min(3, phase);
+        if (this._show.reducedMotion) {
+          countdown = Math.min(3, Math.floor(phase) + 0.75);
+        }
+        countdownRestore = smooth((phase - 3) / 0.46);
       }
       this.treeParticles.update(
         dt,
@@ -968,7 +913,7 @@ class GalaxyScene {
         this.scatterFactor,
         this.introProgress,
         countdown,
-        0
+        countdownRestore
       );
       this.ribbonMesh.update(
         this.elapsed,
@@ -1015,7 +960,6 @@ class GalaxyScene {
     this.sparkBurst.dispose();
     for (const star of this.shootingStars) star.dispose();
     this.miniTree.dispose();
-    this.photoFireworks.dispose();
     this.renderer.dispose();
   }
 }

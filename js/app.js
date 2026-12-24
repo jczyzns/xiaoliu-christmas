@@ -1,7 +1,7 @@
 import { initIntro } from './intro.js';
 import { AudioManager } from './audio.js';
 import { Fireworks2D } from './fireworks.js';
-import { ParticleBlessing } from './show.js';
+import { BlessingFinale } from './blessingFinale.js';
 import { THEMES, DEFAULT_SETTINGS, getTheme, applyThemeToCss } from './themes.js';
 
 const DATA = window.GIFT;
@@ -82,12 +82,20 @@ const el = {
 
 const audio = new AudioManager(DATA.tracks);
 const fireworks = new Fireworks2D(el.fireworksCanvas);
-const particleBlessing = new ParticleBlessing(el.showCanvas);
 const IS_PHONE =
   window.matchMedia('(pointer: coarse)').matches ||
   Math.min(window.innerWidth, window.innerHeight) < 650;
 const DEFAULT_PARTICLES = IS_PHONE ? 58000 : 87000;
 const settings = { ...DEFAULT_SETTINGS, particleCount: DEFAULT_PARTICLES };
+const blessingFinale = new BlessingFinale(
+  el.showCanvas,
+  () => getTheme(settings.themeId),
+  (type) => {
+    if (type === 'launch') audio.whoosh();
+    else if (type === 'burst') audio.boom();
+    else if (type === 'chime') audio.success();
+  }
+);
 let intro = null;
 let reduceMotion = false;
 try {
@@ -112,7 +120,7 @@ const ui = {
   seqToken: 0,
   showRunning: false,
   showToken: 0,
-  showRestoreFinale: false,
+  finaleResolve: null,
   modeToken: 0,
   modeBusy: false,
   modalPhotoOnly: false,
@@ -681,7 +689,7 @@ async function setDisplayModePreference(mode) {
 }
 
 async function startScatterSequence() {
-  if (ui.showRunning) cancelFireworksShow(false);
+  if (ui.showRunning) cancelFireworksShow();
   if (settings.displayMode === 'float') return;
   if (ui.mainBusy || ui.mainStage !== 'idle' || !ui.scene || ui.sceneFailed) return;
   ui.mainBusy = true;
@@ -714,7 +722,7 @@ async function startScatterSequence() {
 }
 
 async function startFireworksAgain() {
-  if (ui.showRunning) cancelFireworksShow(false);
+  if (ui.showRunning) cancelFireworksShow();
   if (ui.mainBusy || ui.mainStage !== 'scattered' || !ui.scene || ui.sceneFailed) return;
   ui.mainBusy = true;
   const token = ++ui.seqToken;
@@ -739,31 +747,50 @@ function showFinale(show) {
 }
 
 /* ============================================================
-   reference-style photo fireworks show (started from settings)
+   reference-style fireworks show on the big tree homepage (no photos)
    ============================================================ */
 
-function cancelFireworksShow(restoreFinale = false) {
+function resetToTreeHomeForShow() {
+  // The fireworks show lives only on the big-tree homepage. If the visitor is
+  // currently in 星光漂浮 or the 星云散开 gallery, leave that state first.
+  if (ui.mainStage !== 'idle') {
+    ui.seqToken++;
+    ui.mainStage = 'idle';
+    ui.mainBusy = false;
+    fireworks.stop();
+    showFinale(false);
+    el.mainScreen.classList.remove('is-immersed');
+  }
+  if (settings.displayMode !== 'tree' || ui.ringShown || ui.modeBusy) {
+    ui.modeToken++;
+    ui.modeBusy = false;
+    settings.displayMode = 'tree';
+    setRingVisible(false);
+    ui.ringMode = 'story';
+  }
+}
+
+function cancelFireworksShow() {
   if (!ui.showRunning) return;
   ui.showToken++;
   ui.showRunning = false;
   if (ui.scene) {
     try {
-      ui.scene.stopPhotoFireworks();
+      ui.scene.stopCountdown();
     } catch (e) {
       /* ignore */
     }
   }
+  const resolve = ui.finaleResolve;
+  ui.finaleResolve = null;
+  if (resolve) resolve(false);
   try {
-    particleBlessing.stop(false);
+    blessingFinale.cancel();
   } catch (e) {
     /* ignore */
   }
   el.mainScreen.classList.remove('is-showing');
   if (el.fireworksShowBtn) el.fireworksShowBtn.disabled = false;
-  if (restoreFinale && ui.showRestoreFinale && ui.mainStage === 'scattered' && !ui.mainBusy) {
-    showFinale(true);
-  }
-  ui.showRestoreFinale = false;
   updateSettingsUI();
   updateCta();
 }
@@ -780,37 +807,34 @@ async function startFireworksShow() {
   }
   if (ui.modalOpen) closePhotoModal();
   closeSheets();
+  resetToTreeHomeForShow();
   ui.showRunning = true;
-  ui.showRestoreFinale = el.finale.classList.contains('is-visible');
   const token = ++ui.showToken;
   el.mainScreen.classList.add('is-showing');
   showFinale(false);
   updateSettingsUI();
+  updateCta();
   audio.click();
 
   try {
-    const result = await ui.scene.playPhotoFireworks(
-      DATA.photos.map((photo) => photo.src),
-      {
-        reducedMotion: reduceMotion,
-        onSound: (type) => {
-          if (type === 'burst') audio.boom();
-          else if (type === 'launch') audio.whoosh();
-        },
-      }
-    );
+    const countOk = await ui.scene.playCountdown({ reducedMotion: reduceMotion });
     if (token !== ui.showToken) return;
-    if (!result || result.cancelled) return;
-    if (!result.ok) {
-      toast('照片烟花没能放出来，稍后再试');
-      return;
-    }
-    await particleBlessing.play({
-      lines: [DATA.blessing.to, DATA.blessing.text, DATA.blessing.sign],
-      palette: getTheme(settings.themeId).firework,
-      duration: 5600,
-      maxParticles: window.innerWidth < 500 ? 1050 : 1250,
-      centerY: 0.45,
+    if (!countOk) return;
+    await new Promise((resolve) => {
+      ui.finaleResolve = resolve;
+      blessingFinale.play(
+        {
+          to: DATA.blessing.to,
+          message: DATA.blessing.text,
+          sign: DATA.blessing.sign,
+        },
+        () => {
+          const finish = ui.finaleResolve;
+          ui.finaleResolve = null;
+          if (finish) finish(true);
+        },
+        { standalone: true }
+      );
     });
     if (token !== ui.showToken) return;
   } catch (err) {
@@ -822,16 +846,18 @@ async function startFireworksShow() {
     if (token === ui.showToken) {
       ui.showRunning = false;
       ui.showToken++;
+      ui.finaleResolve = null;
       try {
-        particleBlessing.stop(false);
+        blessingFinale.cancel();
+      } catch (e) {
+        /* ignore */
+      }
+      try {
+        ui.scene.stopCountdown();
       } catch (e) {
         /* ignore */
       }
       el.mainScreen.classList.remove('is-showing');
-      if (ui.showRestoreFinale && ui.mainStage === 'scattered' && !ui.mainBusy) {
-        showFinale(true);
-      }
-      ui.showRestoreFinale = false;
       updateSettingsUI();
       updateCta();
     }
@@ -839,7 +865,7 @@ async function startFireworksShow() {
 }
 
 function replayAll() {
-  if (ui.showRunning) cancelFireworksShow(false);
+  if (ui.showRunning) cancelFireworksShow();
   if (!ui.scene || ui.sceneFailed) return;
   ui.seqToken++;
   ui.modeToken++;
@@ -1427,7 +1453,7 @@ function bindEvents() {
   });
   el.settingsReset.addEventListener('click', resetSettings);
   if (el.fireworksShowBtn) el.fireworksShowBtn.addEventListener('click', startFireworksShow);
-  if (el.showStop) el.showStop.addEventListener('click', () => cancelFireworksShow(true));
+  if (el.showStop) el.showStop.addEventListener('click', () => cancelFireworksShow());
 
   // music sheet
   el.musicToggle.addEventListener('click', () => {
@@ -1458,7 +1484,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (ui.showRunning) {
-        cancelFireworksShow(true);
+        cancelFireworksShow();
       } else if (ui.modalOpen) {
         closePhotoModal();
       } else if (el.settingsSheet.classList.contains('is-open') || el.musicSheet.classList.contains('is-open')) {

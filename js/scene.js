@@ -1,40 +1,100 @@
-/* Galaxy Christmas tree — the 3D main scene.
-   Three.js (local vendor build) with a custom additive particle shader.
-   Handles: tree / floating-starlight display modes, themes, ornament & gift counts,
-   nebula dispersal into a tiny tree, entrance/replay animation, and drag rotation. */
+/* Reference-style galaxies for the main screen.
+   The particle tree, bloom pipeline, click spark burst, shooting stars and photo
+   fireworks are adapted from the open-source project
+   https://github.com/zwxll/galaxy-christmas-tree (zwxll, 抖音 Vvxxx1223).
+   The site keeps its own flow, gifts, pearl ornaments, mini tree, DOM photo ring
+   and settings, while using the reference's rendering language for the scene. */
 
 import * as THREE from '../vendor/three.module.min.js';
 import { getTheme } from './themes.js';
+import { TreeParticles, helixPoint } from './treeParticles.js';
+import { RibbonMesh } from './ribbonMesh.js';
+import { SparkBurst } from './sparkBurst.js';
+import { ShootingStar } from './shootingStar.js';
+import { PhotoFireworks } from './photoFireworks.js';
+import { MiniTree } from './miniTree.js';
 
-const TAU = Math.PI * 2;
-const MAX_PARTICLES = 20000;
-const MINI_PARTICLES = 1800;
-const MAX_BAUBLES = 60;
-const MAX_GIFTS = 10;
-
-const TREE_TOP = 2.85;
-const TREE_BASE = -2.95;
-const TREE_H = TREE_TOP - TREE_BASE;
-const TREE_RADIUS = 1.72;
-
-function clamp(v, lo, hi) {
-  return Math.max(lo, Math.min(hi, v));
-}
-
-function smoothstep(a, b, x) {
-  const t = clamp((x - a) / (b - a), 0, 1);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const smooth = (x) => {
+  const t = clamp(x, 0, 1);
   return t * t * (3 - 2 * t);
-}
+};
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const TAU = Math.PI * 2;
+const FOV = 47;
+const BASE_PARTICLES = 290015;
+const MAX_GIFTS = 10;
+const MAX_BAUBLES = 60;
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
+/* ------------------------------------------------------------------ */
+/* Reference post-processing shaders                                   */
+/* ------------------------------------------------------------------ */
 
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
+const QUAD_VS = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
 
-function mulberry32(seed) {
+const EXTRACT_FS = /* glsl */ `
+  uniform sampler2D u_scene;
+  uniform float u_threshold;
+  varying vec2 vUv;
+  void main() {
+    vec3 c = texture2D(u_scene, vUv).rgb;
+    gl_FragColor = vec4(max(c - vec3(u_threshold), vec3(0.0)), 1.0);
+  }
+`;
+
+const BLUR_FS = /* glsl */ `
+  uniform sampler2D u_tex;
+  uniform vec2 u_step;
+  varying vec2 vUv;
+  void main() {
+    vec3 c = texture2D(u_tex, vUv).rgb * 0.2270270;
+    c += texture2D(u_tex, vUv + u_step * 1.3846154).rgb * 0.3162162;
+    c += texture2D(u_tex, vUv - u_step * 1.3846154).rgb * 0.3162162;
+    c += texture2D(u_tex, vUv + u_step * 3.2307692).rgb * 0.0702703;
+    c += texture2D(u_tex, vUv - u_step * 3.2307692).rgb * 0.0702703;
+    gl_FragColor = vec4(c, 1.0);
+  }
+`;
+
+const COMPOSITE_FS = /* glsl */ `
+  uniform sampler2D u_scene;
+  uniform sampler2D u_bloom;
+  uniform float u_bloomStrength;
+  uniform float u_exposure;
+  uniform float u_aspect;
+  uniform vec3 u_skyBase;
+  uniform vec3 u_skyGlow;
+  uniform vec3 u_floorHaze;
+  uniform float u_time;
+  varying vec2 vUv;
+
+  void main() {
+    vec3 hdr = texture2D(u_scene, vUv).rgb
+             + texture2D(u_bloom, vUv).rgb * u_bloomStrength;
+    vec3 color = vec3(1.0) - exp(-max(hdr, vec3(0.0)) * u_exposure);
+    color = pow(color, vec3(1.04));
+
+    vec2 uv = (vUv - 0.5) * vec2(u_aspect, 1.0);
+    vec3 sky = u_skyBase + u_skyGlow * exp(-dot(uv, uv) * 1.3);
+    vec2 floorCloud = uv - vec2(0.0, -0.34);
+    float haze = exp(-((floorCloud.x * floorCloud.x) / 0.21 + (floorCloud.y * floorCloud.y) / 0.045));
+    sky += u_floorHaze * haze;
+
+    float vig = 1.0 - 0.24 * smoothstep(0.28, 1.32, length(uv));
+    vec3 finalCol = (color + sky) * vig;
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy + fract(u_time * 13.7) * 64.0, vec2(0.06711056, 0.00583715))));
+    finalCol += (ign - 0.5) * (1.35 / 255.0);
+    gl_FragColor = vec4(max(finalCol, vec3(0.0)), 1.0);
+  }
+`;
+
+function random32(seed) {
   let a = seed >>> 0;
   return function () {
     a |= 0;
@@ -45,1374 +105,921 @@ function mulberry32(seed) {
   };
 }
 
-const PARTICLE_VERT = /* glsl */ `
-  uniform float uTime;
-  uniform float uScatter;
-  uniform float uFloat;
-  uniform float uPixelRatio;
-  uniform float uSizeScale;
-  uniform float uDepthScale;
-  uniform float uOpacity;
-  uniform vec3 uColorTop;
-  uniform vec3 uColorMid;
-  uniform vec3 uColorBot;
-  uniform vec3 uColorAccent;
-  attribute vec3 aFloat;
-  attribute vec3 aNebula;
-  attribute float aSize;
-  attribute float aTint;
-  attribute float aSeed;
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vec3 p = position;
-    p = mix(p, aFloat, uFloat);
-    p = mix(p, aNebula, uScatter);
-    vec4 mv = modelViewMatrix * vec4(p, 1.0);
-    gl_Position = projectionMatrix * mv;
-    float tw = 0.72 + 0.28 * sin(uTime * (0.75 + aSeed * 1.8) + aSeed * 37.0);
-    float size = aSize * uSizeScale * (0.85 + 0.3 * tw);
-    float scatterPulse = sin(clamp(uScatter, 0.0, 1.0) * 3.14159265);
-    float scatterDim = mix(1.0, 0.86, uScatter) * (1.0 + 0.24 * scatterPulse);
-    gl_PointSize = clamp(size * scatterDim * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 64.0);
-    float g = smoothstep(0.0, 0.55, aTint);
-    vec3 col = mix(uColorTop, uColorMid, g);
-    col = mix(col, uColorBot, smoothstep(0.5, 1.0, aTint));
-    col = mix(col, uColorAccent, step(0.93, aSeed) * 0.85);
-    col = mix(col, vec3(1.0), step(0.988, aSeed) * 0.9);
-    vColor = col;
-    vAlpha = uOpacity * (0.62 + 0.38 * tw) * mix(1.0, 0.86, uScatter) * (1.0 + 0.22 * scatterPulse);
-  }
-`;
+class GalaxyScene {
+  constructor(canvas, initialSettings = {}) {
+    this.canvas = canvas;
+    this.settings = { ...initialSettings };
+    this.theme = getTheme(this.settings.themeId);
+    this.mobile =
+      window.matchMedia('(pointer: coarse)').matches ||
+      Math.min(window.innerWidth, window.innerHeight) < 650;
+    this.autoRotate = true;
+    this.dragging = false;
+    this.active = true;
+    this.rafId = 0;
+    this.lastTs = 0;
+    this.elapsed = 0;
+    this.introDuration = 3.6;
+    this.introElapsed = 0;
+    this.introProgress = 0;
+    this.introCompleted = false;
+    this.introCrownPulseDone = false;
 
-/* ---------- background stars, drifting snow and transient fireworks / starlight ---------- */
+    const baseDistance = this._defaultDistance();
+    this.yaw = -Math.PI * 0.85;
+    this.targetYaw = -Math.PI / 2;
+    this.pitch = 0.2;
+    this.targetPitch = 0.36;
+    this.distance = baseDistance * 1.18;
+    this.targetDistance = baseDistance;
 
-const BG_STAR_VERT = /* glsl */ `
-  uniform float uTime;
-  uniform float uPixelRatio;
-  uniform float uOpacity;
-  uniform vec3 uTint;
-  attribute vec3 aColor;
-  attribute float aSize;
-  attribute float aPhase;
-  attribute float aSpeed;
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    gl_Position = projectionMatrix * mv;
-    float tw = 0.68 + 0.32 * sin(uTime * aSpeed + aPhase);
-    float glint = pow(max(0.0, sin(uTime * aSpeed * 0.58 + aPhase * 1.7)), 10.0);
-    vColor = mix(aColor, uTint, 0.22) * (0.9 + glint * 1.9);
-    vAlpha = clamp(0.42 + 0.4 * tw + glint * 0.75, 0.0, 1.3) * uOpacity;
-    gl_PointSize = aSize * uPixelRatio * (0.86 + 0.28 * tw + glint * 0.7);
-  }
-`;
+    this.renderW = 0;
+    this.renderH = 0;
+    this.scatterFactor = this.settings.displayMode === 'float' ? 1 : 0;
+    this.targetScatter = this.scatterFactor;
+    this.scatterTween = null;
+    this.displayMode = this.settings.displayMode === 'float' ? 'float' : 'tree';
+    this._particleTimer = 0;
+    this._pendingParticles = null;
 
-const BG_STAR_FRAG = /* glsl */ `
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vec2 p = gl_PointCoord - 0.5;
-    float d = length(p);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.08, d);
-    float glow = pow(soft, 2.0);
-    if (glow < 0.006) discard;
-    gl_FragColor = vec4(vColor * (0.8 + 1.15 * soft), glow * vAlpha);
-    #include <colorspace_fragment>
-  }
-`;
+    this._tmpVec = new THREE.Vector3();
+    this._crownVec = new THREE.Vector3(0, 9.93, 0);
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+    this._hitPlane = new THREE.Plane();
+    this._hitPoint = new THREE.Vector3();
+    this._camDir = new THREE.Vector3();
 
-const SNOW_VERT = /* glsl */ `
-  uniform float uTime;
-  uniform float uPixelRatio;
-  uniform float uSizeScale;
-  uniform float uDepthScale;
-  attribute float aSize;
-  attribute float aPhase;
-  attribute float aSpeed;
-  attribute float aDrift;
-  varying float vAlpha;
-  void main() {
-    vec3 p = position;
-    p.y = mod(position.y - uTime * (0.38 + aSpeed * 0.8) + 5.5, 13.0) - 5.5;
-    p.x += sin(uTime * (0.28 + aDrift * 0.5) + aPhase) * (0.16 + aDrift * 0.55);
-    p.z += cos(uTime * (0.18 + aDrift * 0.35) + aPhase * 1.4) * 0.12;
-    vec4 mv = modelViewMatrix * vec4(p, 1.0);
-    gl_Position = projectionMatrix * mv;
-    float tw = 0.72 + 0.28 * sin(uTime * (0.5 + aSpeed * 0.7) + aPhase * 2.0);
-    vAlpha = (0.45 + 0.35 * aDrift) * tw;
-    gl_PointSize = clamp(aSize * uSizeScale * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 28.0);
-  }
-`;
+    this._show = {
+      active: false,
+      phase: 'idle',
+      countdown: 0,
+      restoreTarget: 0,
+      resolve: null,
+      onSound: null,
+      reducedMotion: false,
+    };
 
-const SNOW_FRAG = /* glsl */ `
-  uniform vec3 uSnowColor;
-  varying float vAlpha;
-  void main() {
-    vec2 p = gl_PointCoord - 0.5;
-    float d = length(p);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.05, d);
-    float glow = pow(soft, 1.8);
-    if (glow < 0.008) discard;
-    vec3 col = mix(vec3(1.0), uSnowColor, 0.42) * (0.85 + 0.7 * soft);
-    gl_FragColor = vec4(col, glow * vAlpha);
-    #include <colorspace_fragment>
-  }
-`;
+    const ref = this.theme.ref;
+    this.lerpState = {
+      palette: ref.palette.map((c) => new THREE.Vector3(c[0], c[1], c[2])),
+      starBody: new THREE.Vector3(...ref.starBody),
+      starCore: new THREE.Vector3(...ref.starCore),
+      skyBase: new THREE.Vector3(...ref.skyBase),
+      skyGlow: new THREE.Vector3(...ref.skyGlow),
+      floorHaze: new THREE.Vector3(...ref.floorHaze),
+      ribbonColor: new THREE.Vector3(...ref.ribbonColor),
+    };
 
-const FX_VERT = /* glsl */ `
-  uniform float uPixelRatio;
-  uniform float uDepthScale;
-  attribute vec3 aColor;
-  attribute float aSize;
-  attribute float aAlpha;
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    gl_Position = projectionMatrix * mv;
-    gl_PointSize = clamp(aSize * uPixelRatio * (uDepthScale / max(1.0, -mv.z)), 1.0, 88.0);
-    vColor = aColor;
-    vAlpha = aAlpha;
-  }
-`;
-
-const FX_FRAG = /* glsl */ `
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vec2 p = gl_PointCoord - 0.5;
-    float d = length(p);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.0, d);
-    float glow = pow(soft, 1.38);
-    if (glow < 0.012) discard;
-    gl_FragColor = vec4(vColor * (0.92 + 1.15 * soft), glow * vAlpha * 1.32);
-    #include <colorspace_fragment>
-  }
-`;
-
-const PARTICLE_FRAG = /* glsl */ `
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vec2 p = gl_PointCoord - 0.5;
-    float d = length(p);
-    if (d > 0.5) discard;
-    float soft = smoothstep(0.5, 0.06, d);
-    float glow = pow(soft, 2.0);
-    if (glow < 0.008) discard;
-    vec3 c = vColor * (0.78 + 1.05 * soft);
-    gl_FragColor = vec4(c, glow * vAlpha);
-    #include <colorspace_fragment>
-  }
-`;
-
-function makeSoftCircleTexture() {
-  const s = 96;
-  const c = document.createElement('canvas');
-  c.width = s;
-  c.height = s;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-  grad.addColorStop(0, 'rgba(255,255,255,1)');
-  grad.addColorStop(0.25, 'rgba(255,255,255,0.75)');
-  grad.addColorStop(0.55, 'rgba(255,255,255,0.22)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, s, s);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function makeStarTexture() {
-  const s = 256;
-  const c = document.createElement('canvas');
-  c.width = s;
-  c.height = s;
-  const g = c.getContext('2d');
-  const cx = s / 2;
-  const cy = s / 2;
-  const halo = g.createRadialGradient(cx, cy, 0, cx, cy, s / 2);
-  halo.addColorStop(0, 'rgba(255,255,255,0.95)');
-  halo.addColorStop(0.14, 'rgba(255,244,213,0.62)');
-  halo.addColorStop(0.42, 'rgba(255,221,160,0.18)');
-  halo.addColorStop(1, 'rgba(255,210,140,0)');
-  g.fillStyle = halo;
-  g.fillRect(0, 0, s, s);
-
-  g.save();
-  g.translate(cx, cy);
-  g.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < 8; i++) {
-    const a = (i * Math.PI) / 4;
-    const len = i % 2 === 0 ? 118 : 74;
-    const ray = g.createLinearGradient(0, 0, Math.cos(a) * len, Math.sin(a) * len);
-    ray.addColorStop(0, 'rgba(255,255,255,0.8)');
-    ray.addColorStop(0.4, 'rgba(255,236,190,0.28)');
-    ray.addColorStop(1, 'rgba(255,220,160,0)');
-    g.strokeStyle = ray;
-    g.lineWidth = i % 2 === 0 ? 2.2 : 1.1;
-    g.beginPath();
-    g.moveTo(Math.cos(a) * 14, Math.sin(a) * 14);
-    g.lineTo(Math.cos(a) * len, Math.sin(a) * len);
-    g.stroke();
-  }
-  g.restore();
-
-  // five-point star
-  g.save();
-  g.translate(cx, cy);
-  g.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + i * (Math.PI / 5);
-    const r = i % 2 === 1 ? 31 : 84;
-    const x = Math.cos(a) * r;
-    const y = Math.sin(a) * r;
-    if (i === 0) g.moveTo(x, y);
-    else g.lineTo(x, y);
-  }
-  g.closePath();
-  g.shadowColor = 'rgba(255, 242, 200, 0.95)';
-  g.shadowBlur = 26;
-  g.fillStyle = '#fffdf4';
-  g.fill();
-  g.restore();
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function buildMainGeometry() {
-  const rnd = mulberry32(20261225);
-  const position = new Float32Array(MAX_PARTICLES * 3);
-  const aFloat = new Float32Array(MAX_PARTICLES * 3);
-  const aNebula = new Float32Array(MAX_PARTICLES * 3);
-  const aSize = new Float32Array(MAX_PARTICLES);
-  const aTint = new Float32Array(MAX_PARTICLES);
-  const aSeed = new Float32Array(MAX_PARTICLES);
-  const surface = (u) => TREE_RADIUS * Math.pow(clamp(u, 0, 1), 0.88);
-
-  for (let i = 0; i < MAX_PARTICLES; i++) {
-    const j = i * 3;
-    const u = Math.pow(rnd(), 0.9);
-    const radius = surface(u);
-    const spiral = rnd() < 0.24;
-    let theta;
-    let rad;
-    if (spiral) {
-      const strand = rnd() < 0.5 ? 0 : 1;
-      theta = u * TAU * (strand ? 4.5 : 3.7) + (strand ? 1.9 : -0.6) + (rnd() - 0.5) * 0.12;
-      rad = radius * (0.965 + (rnd() - 0.5) * 0.05);
-    } else {
-      theta = rnd() * TAU + u * 1.7;
-      rad = radius * (rnd() < 0.68 ? 0.7 + rnd() * 0.32 : 0.12 + rnd() * 0.58);
-    }
-    const droop = radius > 0 ? (rad / Math.max(0.25, radius)) : 0;
-    position[j] = Math.cos(theta) * rad + (rnd() - 0.5) * 0.025;
-    position[j + 1] = TREE_TOP - u * TREE_H + (rnd() - 0.5) * 0.06 - droop * 0.07;
-    position[j + 2] = Math.sin(theta) * rad + (rnd() - 0.5) * 0.025;
-
-    // soft floating cloud used for "星光漂浮" and the entrance
-    const fr = 0.22 + Math.pow(rnd(), 0.6) * 1.95;
-    const fa = rnd() * TAU + fr * 0.95;
-    aFloat[j] = Math.cos(fa) * fr;
-    aFloat[j + 1] = 0.1 + (rnd() - 0.5) * 2 * (2.65 - 0.5 * fr);
-    aFloat[j + 2] = Math.sin(fa) * fr * 0.62;
-
-    // nebula target after "星云散开" — wider and denser, closer to a field of stars
-    const halo = rnd() < 0.46;
-    let nr;
-    let ntheta;
-    if (halo) {
-      nr = 1.2 + Math.pow(rnd(), 0.58) * 3.25;
-      ntheta = rnd() * TAU;
-    } else {
-      const arm = Math.floor(rnd() * 3);
-      nr = 1.05 + Math.pow(rnd(), 0.62) * 2.95;
-      ntheta = arm * (TAU / 3) + nr * 0.92 + (rnd() - 0.5) * 0.5;
-    }
-    const nx = Math.cos(ntheta) * nr;
-    const nz0 = Math.sin(ntheta) * nr * 0.78;
-    const ny0 = (rnd() - 0.5) * (halo ? 2.0 + nr * 0.45 : 0.8 + nr * 0.3);
-    const tilt = -0.2;
-    const ny = ny0 * Math.cos(tilt) - nz0 * Math.sin(tilt) + 0.05;
-    const nz = ny0 * Math.sin(tilt) + nz0 * Math.cos(tilt);
-    aNebula[j] = nx;
-    aNebula[j + 1] = ny;
-    aNebula[j + 2] = nz;
-
-    let size = 1.25 + rnd() * 1.75;
-    if (rnd() < 0.055) size += 1.1;
-    if (spiral) size += 0.18;
-    aSize[i] = size;
-    aTint[i] = clamp(u + (rnd() - 0.5) * 0.09, 0, 1);
-    aSeed[i] = rnd();
-
-    if (i === 0) {
-      // keep at least one point exactly at the tree top
-      position[j] = 0;
-      position[j + 1] = TREE_TOP;
-      position[j + 2] = 0;
-    }
+    this._initRenderer();
+    this._initScene();
+    this._initPostprocessing();
+    this._resize();
+    this._applyParticleCount(this.settings.particleCount ?? 36000);
+    this._layoutGifts(this.settings.giftCount ?? 5);
+    this._setBaubleCount(this.settings.baubleCount ?? 36);
+    this._applyDecorTheme();
+    this._bindEvents();
+    this._startLoop();
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geo.setAttribute('aFloat', new THREE.BufferAttribute(aFloat, 3));
-  geo.setAttribute('aNebula', new THREE.BufferAttribute(aNebula, 3));
-  geo.setAttribute('aSize', new THREE.BufferAttribute(aSize, 1));
-  geo.setAttribute('aTint', new THREE.BufferAttribute(aTint, 1));
-  geo.setAttribute('aSeed', new THREE.BufferAttribute(aSeed, 1));
-  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 20);
-  return geo;
-}
-
-function buildMiniGeometry() {
-  const rnd = mulberry32(112233);
-  const pos = new Float32Array(MINI_PARTICLES * 3);
-  const aFloat = new Float32Array(MINI_PARTICLES * 3);
-  const aNebula = new Float32Array(MINI_PARTICLES * 3);
-  const aSize = new Float32Array(MINI_PARTICLES);
-  const aTint = new Float32Array(MINI_PARTICLES);
-  const aSeed = new Float32Array(MINI_PARTICLES);
-  const h = 1.18;
-  const baseY = -0.6;
-  const topY = baseY + h;
-  const radius = 0.36;
-  for (let i = 0; i < MINI_PARTICLES; i++) {
-    const j = i * 3;
-    const u = Math.pow(rnd(), 0.9);
-    const rr = radius * Math.pow(u, 0.88);
-    const theta = rnd() * TAU + u * 1.6;
-    const rad = rr * (rnd() < 0.7 ? 0.72 + rnd() * 0.3 : 0.15 + rnd() * 0.57);
-    pos[j] = Math.cos(theta) * rad;
-    pos[j + 1] = topY - u * h + (rnd() - 0.5) * 0.02;
-    pos[j + 2] = Math.sin(theta) * rad;
-    aFloat[j] = pos[j];
-    aFloat[j + 1] = pos[j + 1];
-    aFloat[j + 2] = pos[j + 2];
-    aNebula[j] = pos[j];
-    aNebula[j + 1] = pos[j + 1];
-    aNebula[j + 2] = pos[j + 2];
-    aSize[i] = 0.85 + rnd() * 1.35 + (rnd() < 0.06 ? 0.7 : 0);
-    aTint[i] = clamp(u + (rnd() - 0.5) * 0.08, 0, 1);
-    aSeed[i] = rnd();
+  _isPortraitPhone() {
+    return this.mobile && window.innerHeight > window.innerWidth * 1.1;
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('aFloat', new THREE.BufferAttribute(aFloat, 3));
-  geo.setAttribute('aNebula', new THREE.BufferAttribute(aNebula, 3));
-  geo.setAttribute('aSize', new THREE.BufferAttribute(aSize, 1));
-  geo.setAttribute('aTint', new THREE.BufferAttribute(aTint, 1));
-  geo.setAttribute('aSeed', new THREE.BufferAttribute(aSeed, 1));
-  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 4);
-  return { geo, h, topY };
-}
 
-export function createGalaxyScene(canvas, initialSettings) {
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    alpha: true,
-    antialias: false,
-    powerPreference: 'high-performance',
-    premultipliedAlpha: true,
-  });
-  const lowMemory = typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4;
-  const maxDpr = lowMemory ? 1.5 : 2;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-  renderer.setClearColor(0x000000, 0);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 90);
-
-  const settings = { ...initialSettings };
-  let theme = getTheme(settings.themeId);
-  let width = window.innerWidth || 390;
-  let height = window.innerHeight || 844;
-
-  const softTex = makeSoftCircleTexture();
-  const starTex = makeStarTexture();
-
-  /* ---------- lights (for the little ornaments and gift boxes) ---------- */
-  const ambient = new THREE.AmbientLight(0xffffff, 1.0);
-  scene.add(ambient);
-  const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
-  dirLight.position.set(2.5, 5, 7);
-  scene.add(dirLight);
-  const warmLight = new THREE.PointLight(0xffd9a0, 24, 26, 2);
-  warmLight.position.set(0, 1.8, 4.5);
-  scene.add(warmLight);
-  const coolLight = new THREE.PointLight(0x89b8ff, 12, 22, 2);
-  coolLight.position.set(-4, 0.2, 3);
-  scene.add(coolLight);
-
-  /* ---------- distant twinkling stars ---------- */
-  const bgGeo = new THREE.BufferGeometry();
-  {
-    const rnd = mulberry32(771122);
-    const n = lowMemory ? 1050 : 1550;
-    const pos = new Float32Array(n * 3);
-    const col = new Float32Array(n * 3);
-    const starSize = new Float32Array(n);
-    const starPhase = new Float32Array(n);
-    const starSpeed = new Float32Array(n);
-    const tmp = new THREE.Color();
-    for (let i = 0; i < n; i++) {
-      const j = i * 3;
-      pos[j] = (rnd() - 0.5) * 26;
-      pos[j + 1] = (rnd() - 0.5) * 22;
-      pos[j + 2] = -8 - rnd() * 20;
-      const pick = rnd();
-      if (pick < 0.55) tmp.set('#a9c7ff');
-      else if (pick < 0.82) tmp.set('#eaf3ff');
-      else tmp.set('#ffd9a0');
-      tmp.multiplyScalar(0.62 + rnd() * 0.45);
-      col[j] = tmp.r;
-      col[j + 1] = tmp.g;
-      col[j + 2] = tmp.b;
-      const bright = rnd() < 0.075;
-      starSize[i] = (1.3 + rnd() * 2.25) * (bright ? 1.75 : 1);
-      starPhase[i] = rnd() * TAU;
-      starSpeed[i] = 0.45 + rnd() * 1.65;
-    }
-    bgGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    bgGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    bgGeo.setAttribute('aSize', new THREE.BufferAttribute(starSize, 1));
-    bgGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase, 1));
-    bgGeo.setAttribute('aSpeed', new THREE.BufferAttribute(starSpeed, 1));
+  _defaultDistance() {
+    return this._isPortraitPhone() ? 22 : 23;
   }
-  const bgStarUniforms = {
-    uTime: { value: 0 },
-    uPixelRatio: { value: renderer.getPixelRatio() },
-    uOpacity: { value: 1 },
-    uTint: { value: new THREE.Color(theme.soft) },
-  };
-  const bgMat = new THREE.ShaderMaterial({
-    uniforms: bgStarUniforms,
-    vertexShader: BG_STAR_VERT,
-    fragmentShader: BG_STAR_FRAG,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const bgStars = new THREE.Points(bgGeo, bgMat);
-  bgStars.frustumCulled = false;
-  bgStars.renderOrder = 0;
-  scene.add(bgStars);
 
-  /* ---------- gentle drifting snow ---------- */
-  const snowGeo = new THREE.BufferGeometry();
-  {
-    const rnd = mulberry32(447711);
-    const n = lowMemory ? 220 : 380;
-    const pos = new Float32Array(n * 3);
-    const sizes = new Float32Array(n);
-    const phases = new Float32Array(n);
-    const speeds = new Float32Array(n);
-    const drifts = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const j = i * 3;
-      pos[j] = (rnd() * 2 - 1) * 8.2;
-      pos[j + 1] = -5.5 + rnd() * 13.0;
-      pos[j + 2] = -9 + rnd() * 14;
-      sizes[i] = 0.85 + rnd() * 1.65 + (rnd() < 0.18 ? 0.95 : 0);
-      phases[i] = rnd() * TAU;
-      speeds[i] = 0.22 + rnd() * 0.88;
-      drifts[i] = 0.14 + rnd() * 0.86;
-    }
-    snowGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    snowGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    snowGeo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
-    snowGeo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
-    snowGeo.setAttribute('aDrift', new THREE.BufferAttribute(drifts, 1));
+  _targetY() {
+    return this._isPortraitPhone() ? 5.15 : 4.25;
   }
-  const snowUniforms = {
-    uTime: { value: 0 },
-    uPixelRatio: { value: renderer.getPixelRatio() },
-    uSizeScale: { value: 1.6 },
-    uDepthScale: { value: 12.0 },
-    uSnowColor: { value: new THREE.Color(theme.soft) },
-  };
-  const snowMat = new THREE.ShaderMaterial({
-    uniforms: snowUniforms,
-    vertexShader: SNOW_VERT,
-    fragmentShader: SNOW_FRAG,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const snowPoints = new THREE.Points(snowGeo, snowMat);
-  snowPoints.frustumCulled = false;
-  snowPoints.renderOrder = 4;
-  scene.add(snowPoints);
 
-  /* ---------- main particle tree ---------- */
-  const mainGeo = buildMainGeometry();
-  function makeParticleMaterial(sizeScale, depthScale, opacity = 1) {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uScatter: { value: 0 },
-        uFloat: { value: 0 },
-        uPixelRatio: { value: renderer.getPixelRatio() },
-        uSizeScale: { value: sizeScale },
-        uDepthScale: { value: depthScale },
-        uOpacity: { value: opacity },
-        uColorTop: { value: new THREE.Color(theme.colors[0]) },
-        uColorMid: { value: new THREE.Color(theme.colors[1]) },
-        uColorBot: { value: new THREE.Color(theme.colors[2]) },
-        uColorAccent: { value: new THREE.Color(theme.colors[3]) },
-      },
-      vertexShader: PARTICLE_VERT,
-      fragmentShader: PARTICLE_FRAG,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
+  _initRenderer() {
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: false,
+      alpha: false,
+      depth: true,
+      stencil: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
     });
+    if (!(this.renderer.getContext() instanceof WebGL2RenderingContext)) {
+      throw new Error('需要支持 WebGL2 的浏览器');
+    }
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.autoClear = false;
+    const gl = this.renderer.getContext();
+    this.starPointLimit = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
   }
-  const mainMat = makeParticleMaterial(1.75, 12.0, 1);
-  const mainPoints = new THREE.Points(mainGeo, mainMat);
-  mainPoints.frustumCulled = false;
-  mainPoints.renderOrder = 2;
-  mainGeo.setDrawRange(0, clamp(settings.particleCount, 1000, MAX_PARTICLES));
-  scene.add(mainPoints);
 
-  /* ---------- decorations that live on the big tree ---------- */
-  const decorGroup = new THREE.Group();
-  scene.add(decorGroup);
+  _initScene() {
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 180);
+    this.treeParticles = new TreeParticles(this.theme.ref);
+    this.ribbonMesh = new RibbonMesh(this.theme.ref);
+    this.sparkBurst = new SparkBurst();
+    this.shootingStars = [1.5, 4, 6.5].map((delay) => new ShootingStar(delay));
+    this.miniTree = new MiniTree(this.theme.ref.palette);
+    this.photoFireworks = new PhotoFireworks(
+      (playing, failed, completion) => this._onPhotoFireworksChange(playing, failed, completion),
+      undefined,
+      (complete) => complete(),
+      (type, detail) => {
+        if (this._show.onSound) {
+          try {
+            this._show.onSound(type, detail);
+          } catch (e) {
+            /* sound is optional */
+          }
+        }
+      }
+    );
 
-  // ornaments (instanced)
-  const ornGeo = new THREE.SphereGeometry(0.07, 12, 10);
-  const ornMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.3,
-    metalness: 0.35,
-  });
-  const ornMesh = new THREE.InstancedMesh(ornGeo, ornMat, MAX_BAUBLES);
-  ornMesh.frustumCulled = false;
-  const ornSpecs = [];
-  {
-    const rnd = mulberry32(334455);
+    this.scene.add(this.treeParticles.group);
+    this.scene.add(this.ribbonMesh.mesh);
+    this.scene.add(this.sparkBurst.points);
+    for (const star of this.shootingStars) this.scene.add(star.mesh);
+    this.scene.add(this.miniTree.group);
+
+    /* lights only affect the site's own gifts and ornaments */
+    this.ambient = new THREE.AmbientLight(0xffffff, 1.55);
+    this.scene.add(this.ambient);
+    this.dirLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    this.dirLight.position.set(3.5, 8, 10);
+    this.scene.add(this.dirLight);
+    this.warmLight = new THREE.PointLight(0xffd9a0, 75, 45, 2);
+    this.warmLight.position.set(0, 5.5, 8);
+    this.scene.add(this.warmLight);
+
+    this._initDecor();
+  }
+
+  _initDecor() {
+    /* ---------------- pearl ornaments ---------------- */
+    this.ornamentGroup = new THREE.Group();
+    this.ornamentSpecs = [];
+    const ornGeo = new THREE.SphereGeometry(0.11, 12, 10);
+    const ornMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.22,
+      metalness: 0.32,
+      emissive: new THREE.Color(this.theme.primary),
+      emissiveIntensity: 0.35,
+    });
+    this.ornamentMaterial = ornMat;
+    this.ornamentMesh = new THREE.InstancedMesh(ornGeo, ornMat, MAX_BAUBLES);
+    this.ornamentMesh.frustumCulled = false;
+    const rndOrn = random32(334455);
     const dummy = new THREE.Object3D();
-    const surface = (u) => TREE_RADIUS * Math.pow(clamp(u, 0, 1), 0.88);
     for (let i = 0; i < MAX_BAUBLES; i++) {
-      const u = 0.12 + Math.pow(rnd(), 0.8) * 0.84;
-      const theta = rnd() * TAU;
-      const rad = surface(u) * (0.94 + rnd() * 0.06);
-      const scale = 0.75 + rnd() * 0.75;
-      ornSpecs.push({ u, theta, rad, scale, tint: rnd(), slot: rnd() });
-      dummy.position.set(Math.cos(theta) * rad, TREE_TOP - u * TREE_H, Math.sin(theta) * rad);
-      dummy.rotation.set(rnd() * TAU, rnd() * TAU, rnd() * TAU);
+      const t = 0.17 + Math.pow(rndOrn(), 0.8) * 0.77;
+      const [r0, a0, y0] = helixPoint(t);
+      const theta = a0 + (rndOrn() - 0.5) * 0.85;
+      const rad = r0 * (0.8 + rndOrn() * 0.25);
+      const scale = 0.86 + rndOrn() * 0.78;
+      const spec = { slot: rndOrn(), tint: rndOrn(), scale };
+      this.ornamentSpecs.push(spec);
+      dummy.position.set(Math.cos(theta) * rad, y0 + (rndOrn() - 0.5) * 0.55, Math.sin(theta) * rad);
+      dummy.rotation.set(rndOrn() * TAU, rndOrn() * TAU, rndOrn() * TAU);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
-      ornMesh.setMatrixAt(i, dummy.matrix);
-      ornMesh.setColorAt(i, new THREE.Color('#ffffff'));
+      this.ornamentMesh.setMatrixAt(i, dummy.matrix);
     }
-    ornMesh.instanceMatrix.needsUpdate = true;
-    if (ornMesh.instanceColor) ornMesh.instanceColor.needsUpdate = true;
-  }
-  ornMesh.count = clamp(settings.baubleCount, 0, MAX_BAUBLES);
-  decorGroup.add(ornMesh);
+    this.ornamentMesh.instanceMatrix.needsUpdate = true;
+    this.ornamentMesh.count = 0;
+    this._recolorOrnaments();
+    this.ornamentGroup.add(this.ornamentMesh);
+    this.scene.add(this.ornamentGroup);
 
-  function recolorOrnaments() {
+    /* ---------------- gift boxes around the base ---------------- */
+    this.giftGroup = new THREE.Group();
+    this.giftGroup.position.y = 0.68;
+    this.scene.add(this.giftGroup);
+    const giftBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.giftSlotMats = [1, 2, 3, 0].map(
+      (slot) =>
+        new THREE.MeshStandardMaterial({
+          color: new THREE.Color(this.theme.colors[slot]),
+          roughness: 0.46,
+          metalness: 0.18,
+          emissive: new THREE.Color(this.theme.colors[slot]).multiplyScalar(0.3),
+        })
+    );
+    this.giftRibbonMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(this.theme.colors[0]),
+      roughness: 0.28,
+      metalness: 0.55,
+      emissive: new THREE.Color(this.theme.colors[0]).multiplyScalar(0.3),
+    });
+    const knotGeo = new THREE.SphereGeometry(1, 10, 8);
+    this.giftSpecs = [];
+    this.giftGroups = [];
+    const rndGift = random32(667788);
+    for (let i = 0; i < MAX_GIFTS; i++) {
+      const spec = {
+        w: 0.52 + rndGift() * 0.34,
+        h: 0.38 + rndGift() * 0.34,
+        d: 0.48 + rndGift() * 0.3,
+        slot: Math.floor(rndGift() * 4),
+        rot: (rndGift() - 0.5) * 0.6,
+      };
+      this.giftSpecs.push(spec);
+      const grp = new THREE.Group();
+      const box = new THREE.Mesh(giftBoxGeo, this.giftSlotMats[spec.slot]);
+      box.scale.set(spec.w, spec.h, spec.d);
+      box.position.y = spec.h / 2;
+      grp.add(box);
+      const rib1 = new THREE.Mesh(giftBoxGeo, this.giftRibbonMat);
+      rib1.scale.set(spec.w * 0.16, spec.h * 1.03, spec.d * 1.06);
+      rib1.position.y = spec.h / 2;
+      grp.add(rib1);
+      const rib2 = new THREE.Mesh(giftBoxGeo, this.giftRibbonMat);
+      rib2.scale.set(spec.w * 1.06, spec.h * 1.03, spec.d * 0.16);
+      rib2.position.y = spec.h / 2;
+      grp.add(rib2);
+      const knot = new THREE.Mesh(knotGeo, this.giftRibbonMat);
+      knot.scale.set(spec.w * 0.11, spec.w * 0.075, spec.w * 0.11);
+      knot.position.y = spec.h + 0.02;
+      grp.add(knot);
+      grp.visible = false;
+      this.giftGroups.push(grp);
+      this.giftGroup.add(grp);
+    }
+  }
+
+  _layoutGifts(n) {
+    const count = clamp(Math.round(n), 0, MAX_GIFTS);
+    for (let i = 0; i < MAX_GIFTS; i++) {
+      const grp = this.giftGroups[i];
+      if (i >= count) {
+        grp.visible = false;
+        continue;
+      }
+      const spec = this.giftSpecs[i];
+      // even distribution around the whole base — matching the reference's
+      // galaxy disc, the gifts now circle the bottom of the tall tree
+      const step = TAU / Math.max(1, count);
+      const angle = 0.34 + i * step + (count === 1 ? 0 : Math.sin(i * 1.7) * 0.035);
+      const radius = 4.08 + (i % 3) * 0.2;
+      grp.position.set(Math.sin(angle) * radius, 0, Math.cos(angle) * radius);
+      grp.rotation.y = angle + spec.rot;
+      grp.visible = true;
+    }
+  }
+
+  _setBaubleCount(n) {
+    this.ornamentMesh.count = clamp(Math.round(n), 0, MAX_BAUBLES);
+  }
+
+  _recolorOrnaments() {
+    const theme = this.theme;
     const cTop = new THREE.Color(theme.colors[0]);
     const c1 = new THREE.Color(theme.colors[1]);
     const c2 = new THREE.Color(theme.colors[2]);
     const c3 = new THREE.Color(theme.colors[3]);
     const tmp = new THREE.Color();
     for (let i = 0; i < MAX_BAUBLES; i++) {
-      const spec = ornSpecs[i];
+      const spec = this.ornamentSpecs[i];
       if (spec.slot < 0.38) tmp.copy(c1);
       else if (spec.slot < 0.7) tmp.copy(c2);
       else if (spec.slot < 0.9) tmp.copy(c3);
       else tmp.copy(cTop);
       tmp.lerp(cTop, spec.tint * 0.32);
-      ornMesh.setColorAt(i, tmp);
+      this.ornamentMesh.setColorAt(i, tmp);
     }
-    if (ornMesh.instanceColor) ornMesh.instanceColor.needsUpdate = true;
+    if (this.ornamentMesh.instanceColor) this.ornamentMesh.instanceColor.needsUpdate = true;
   }
 
-  // gift boxes
-  const giftGroup = new THREE.Group();
-  decorGroup.add(giftGroup);
-  const giftBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-  const giftSlotMats = [1, 2, 3, 0].map(
-    (slot) =>
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color(theme.colors[slot]),
-        roughness: 0.46,
-        metalness: 0.18,
-        emissive: new THREE.Color(theme.colors[slot]).multiplyScalar(0.18),
-      })
-  );
-  const ribbonMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(theme.colors[0]),
-    roughness: 0.28,
-    metalness: 0.55,
-    emissive: new THREE.Color(theme.colors[0]).multiplyScalar(0.2),
-  });
-  const knotGeo = new THREE.SphereGeometry(1, 10, 8);
-  const giftSpecs = [];
-  const giftGroups = [];
-  {
-    const rnd = mulberry32(667788);
-    for (let i = 0; i < MAX_GIFTS; i++) {
-      const spec = {
-        w: 0.3 + rnd() * 0.2,
-        h: 0.22 + rnd() * 0.2,
-        d: 0.28 + rnd() * 0.16,
-        slot: Math.floor(rnd() * 4),
-        rot: (rnd() - 0.5) * 0.6,
-      };
-      giftSpecs.push(spec);
-      const grp = new THREE.Group();
-
-      const box = new THREE.Mesh(giftBoxGeo, giftSlotMats[spec.slot]);
-      box.scale.set(spec.w, spec.h, spec.d);
-      box.position.y = spec.h / 2;
-      grp.add(box);
-
-      const rib1 = new THREE.Mesh(giftBoxGeo, ribbonMat);
-      rib1.scale.set(spec.w * 0.16, spec.h * 1.03, spec.d * 1.06);
-      rib1.position.y = spec.h / 2;
-      grp.add(rib1);
-
-      const rib2 = new THREE.Mesh(giftBoxGeo, ribbonMat);
-      rib2.scale.set(spec.w * 1.06, spec.h * 1.03, spec.d * 0.16);
-      rib2.position.y = spec.h / 2;
-      grp.add(rib2);
-
-      const knot = new THREE.Mesh(knotGeo, ribbonMat);
-      knot.scale.set(spec.w * 0.11, spec.w * 0.075, spec.w * 0.11);
-      knot.position.y = spec.h + 0.02;
-      grp.add(knot);
-
-      giftGroups.push(grp);
-      giftGroup.add(grp);
-      grp.visible = false;
-    }
-  }
-  function layoutGifts(n) {
-    const count = clamp(Math.round(n), 0, MAX_GIFTS);
-    for (let i = 0; i < MAX_GIFTS; i++) {
-      const grp = giftGroups[i];
-      if (i >= count) {
-        grp.visible = false;
-        continue;
-      }
-      const spec = giftSpecs[i];
-      // distribute the gifts evenly around the whole tree, not just across the front arc
-      const step = TAU / Math.max(1, count);
-      const angle = 0.34 + i * step + (count === 1 ? 0 : Math.sin(i * 1.7) * 0.035);
-      const radius = 1.72 + (i % 3) * 0.085;
-      const x = Math.sin(angle) * radius;
-      const z = Math.cos(angle) * radius;
-      grp.position.set(x, TREE_BASE - 0.02, z);
-      grp.rotation.y = angle + spec.rot;
-      grp.visible = true;
-    }
-  }
-  layoutGifts(settings.giftCount);
-
-  // base glow
-  const baseGlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.4, 5.4),
-    new THREE.MeshBasicMaterial({
-      map: softTex,
-      color: new THREE.Color(theme.primary),
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    })
-  );
-  baseGlow.rotation.x = -Math.PI / 2;
-  baseGlow.position.set(0, TREE_BASE - 0.03, 0);
-  decorGroup.add(baseGlow);
-
-  // top star with a soft halo behind it
-  const starHaloMat = new THREE.SpriteMaterial({
-    map: softTex,
-    color: new THREE.Color(theme.primary),
-    transparent: true,
-    opacity: 0.36,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const starHalo = new THREE.Sprite(starHaloMat);
-  starHalo.position.set(0, TREE_TOP + 0.18, 0);
-  starHalo.scale.set(2.5, 2.5, 1);
-  decorGroup.add(starHalo);
-
-  const starMat = new THREE.SpriteMaterial({
-    map: starTex,
-    color: new THREE.Color(theme.colors[0]),
-    transparent: true,
-    opacity: 1,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const topStar = new THREE.Sprite(starMat);
-  topStar.position.set(0, TREE_TOP + 0.2, 0);
-  topStar.scale.setScalar(1.05);
-  decorGroup.add(topStar);
-
-  /* ---------- the tiny tree that appears in the nebula ---------- */
-  const miniGroup = new THREE.Group();
-  scene.add(miniGroup);
-  const miniData = buildMiniGeometry();
-  const miniHaloMat = new THREE.SpriteMaterial({
-    map: softTex,
-    color: new THREE.Color(theme.primary),
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const miniHalo = new THREE.Sprite(miniHaloMat);
-  miniHalo.position.set(0, 0.02, -0.05);
-  miniHalo.scale.set(1.9, 1.9, 1);
-  miniHalo.renderOrder = -1;
-  miniGroup.add(miniHalo);
-  const miniMat = makeParticleMaterial(1.95, 12.0, 0);
-  const miniPoints = new THREE.Points(miniData.geo, miniMat);
-  miniPoints.frustumCulled = false;
-  miniPoints.renderOrder = 3;
-  miniGroup.add(miniPoints);
-  const miniStarMat = new THREE.SpriteMaterial({
-    map: starTex,
-    color: new THREE.Color(theme.colors[0]),
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const miniStar = new THREE.Sprite(miniStarMat);
-  miniStar.position.set(0, miniData.topY + 0.04, 0);
-  miniStar.scale.setScalar(0.38);
-  miniGroup.add(miniStar);
-  miniGroup.visible = false;
-  miniGroup.scale.setScalar(0.0001);
-
-  /* ---------- nebula haze sprites ---------- */
-  const nebulaGroup = new THREE.Group();
-  scene.add(nebulaGroup);
-  const nebulaSpecs = [
-    { x: -2.6, y: 0.8, z: -4.2, sx: 7.8, sy: 6.2, base: 0.3, colorKey: 'secondary' },
-    { x: 2.7, y: 0.1, z: -4.8, sx: 7.2, sy: 5.8, base: 0.24, colorKey: 'primary' },
-    { x: 0.2, y: -1.3, z: -5.2, sx: 6.2, sy: 5.4, base: 0.2, colorKey: 'soft' },
-  ];
-  for (const spec of nebulaSpecs) {
-    spec.base *= 0.62;
-    const mat = new THREE.SpriteMaterial({
-      map: softTex,
-      color: new THREE.Color(theme[spec.colorKey]),
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.position.set(spec.x, spec.y, spec.z);
-    sprite.scale.set(spec.sx, spec.sy, 1);
-    sprite.visible = false;
-    sprite.renderOrder = 0;
-    nebulaGroup.add(sprite);
-  }
-
-  /* ---------- transient sparkle / firework particle system ---------- */
-  const MAX_FX = lowMemory ? 2000 : 2800;
-  const fxGeo = new THREE.BufferGeometry();
-  const fxPositions = new Float32Array(MAX_FX * 3);
-  const fxColors = new Float32Array(MAX_FX * 3);
-  const fxSizes = new Float32Array(MAX_FX);
-  const fxAlphas = new Float32Array(MAX_FX);
-  fxGeo.setAttribute('position', new THREE.BufferAttribute(fxPositions, 3).setUsage(THREE.DynamicDrawUsage));
-  fxGeo.setAttribute('aColor', new THREE.BufferAttribute(fxColors, 3).setUsage(THREE.DynamicDrawUsage));
-  fxGeo.setAttribute('aSize', new THREE.BufferAttribute(fxSizes, 1).setUsage(THREE.DynamicDrawUsage));
-  fxGeo.setAttribute('aAlpha', new THREE.BufferAttribute(fxAlphas, 1).setUsage(THREE.DynamicDrawUsage));
-  fxGeo.setDrawRange(0, 0);
-  const fxUniforms = {
-    uPixelRatio: { value: renderer.getPixelRatio() },
-    uDepthScale: { value: 30.0 },
-  };
-  const fxMat = new THREE.ShaderMaterial({
-    uniforms: fxUniforms,
-    vertexShader: FX_VERT,
-    fragmentShader: FX_FRAG,
-    transparent: true,
-    depthWrite: false,
-    depthTest: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const fxPoints = new THREE.Points(fxGeo, fxMat);
-  fxPoints.frustumCulled = false;
-  fxPoints.renderOrder = 6;
-  scene.add(fxPoints);
-  const fxParticles = [];
-  const fxTmpColor = new THREE.Color();
-  const fxTmpVec = new THREE.Vector3();
-  const fxDir = new THREE.Vector3();
-  let fxLastRendered = 0;
-
-  function toFxColor(hex) {
-    fxTmpColor.set(hex);
-    return [fxTmpColor.r, fxTmpColor.g, fxTmpColor.b];
-  }
-
-  // Unproject a screen-space NDC point onto a plane in front of the tree. Using a
-  // plane keeps burst particles at a sane distance from the camera (otherwise
-  // point sizes explode when unprojecting at the near plane).
-  function fxWorldFromNdc(nx, ny, zPlane = 0.55) {
-    fxDir.set(nx, ny, 0.5).unproject(camera).sub(camera.position).normalize();
-    const dz = Math.abs(fxDir.z) < 1e-4 ? -1e-4 : fxDir.z;
-    const t = (zPlane - camera.position.z) / dz;
-    return fxTmpVec.copy(camera.position).addScaledVector(fxDir, t);
-  }
-
-  function spawnFxBurst({
-    origin,
-    colors,
-    count = 32,
-    speedMin = 0.45,
-    speedMax = 1.3,
-    lifeMin = 0.6,
-    lifeMax = 1.1,
-    sizeMin = 1.25,
-    sizeMax = 2.7,
-    gravity = 0.85,
-    drag = 1.05,
-    show = false,
-    flash = false,
-  }) {
-    const palette = colors && colors.length ? colors : [[1, 1, 1]];
-    const room = MAX_FX - fxParticles.length;
-    const n = Math.min(count, room);
-    for (let i = 0; i < n; i++) {
-      const col = palette[Math.floor(Math.random() * palette.length)];
-      const a = Math.random() * TAU;
-      const zMix = (Math.random() - 0.5) * 0.8;
-      const sp = Math.sqrt(Math.max(0, 1 - zMix * zMix));
-      const speed = flash ? 0.02 + Math.random() * 0.05 : speedMin + Math.pow(Math.random(), 0.72) * (speedMax - speedMin);
-      const life = lifeMin + Math.random() * (lifeMax - lifeMin);
-      const big = Math.random() < 0.16;
-      const size = (sizeMin + Math.random() * (sizeMax - sizeMin)) * (big ? 1.45 : 0.82);
-      fxParticles.push({
-        x: origin.x,
-        y: origin.y,
-        z: origin.z,
-        vx: Math.cos(a) * sp * speed,
-        vy: Math.sin(a) * sp * speed + (flash ? 0 : 0.05),
-        vz: zMix * speed * 0.6,
-        life,
-        maxLife: life,
-        size,
-        r: col[0],
-        g: col[1],
-        b: col[2],
-        gravity,
-        drag,
-        alpha: (flash ? 0.3 : 0.92) + Math.random() * 0.08,
-        show,
-        phase: Math.random() * TAU,
-        twinkle: flash ? 0 : Math.random() < 0.36 ? 7 + Math.random() * 9 : 0,
-      });
-    }
-  }
-
-  function updateFx(dt, now) {
-    for (let i = fxParticles.length - 1; i >= 0; i--) {
-      const p = fxParticles[i];
-      p.life -= dt;
-      if (p.life <= 0) {
-        fxParticles[i] = fxParticles[fxParticles.length - 1];
-        fxParticles.pop();
-        continue;
-      }
-      const damp = Math.exp(-p.drag * dt);
-      p.vx *= damp;
-      p.vy = p.vy * damp - p.gravity * dt;
-      p.vz *= damp;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-    }
-    const count = Math.min(fxParticles.length, MAX_FX);
-    for (let i = 0; i < count; i++) {
-      const p = fxParticles[i];
-      const j = i * 3;
-      fxPositions[j] = p.x;
-      fxPositions[j + 1] = p.y;
-      fxPositions[j + 2] = p.z;
-      fxColors[j] = p.r;
-      fxColors[j + 1] = p.g;
-      fxColors[j + 2] = p.b;
-      fxSizes[i] = p.size;
-      const k = Math.max(0, p.life / p.maxLife);
-      let a = p.alpha * Math.pow(k, 0.74);
-      if (p.twinkle) a *= 0.55 + 0.45 * Math.sin(now * p.twinkle + p.phase);
-      fxAlphas[i] = a;
-    }
-    fxGeo.setDrawRange(0, count);
-    if (count > 0 || fxLastRendered > 0) {
-      fxGeo.attributes.position.needsUpdate = true;
-      fxGeo.attributes.aColor.needsUpdate = true;
-      fxGeo.attributes.aSize.needsUpdate = true;
-      fxGeo.attributes.aAlpha.needsUpdate = true;
-    }
-    fxLastRendered = count;
-  }
-
-  const fxShow = {
-    active: false,
-    start: 0,
-    next: 0,
-    bursts: [],
-    resolve: null,
-    onBurst: null,
-    duration: 0,
-    colors: [],
-  };
-
-  const SHOW_BURST_SPECS = [
-    { time: 140, nx: -0.46, ny: 0.38, group: 0 },
-    { time: 800, nx: 0.48, ny: 0.34, group: 1 },
-    { time: 1460, nx: 0.02, ny: 0.6, group: 2 },
-    { time: 2100, nx: -0.3, ny: 0.5, group: 3 },
-    { time: 2740, nx: 0.31, ny: 0.52, group: 0 },
-    { time: 3380, nx: -0.56, ny: 0.22, group: 1 },
-    { time: 4020, nx: 0.57, ny: 0.2, group: 2 },
-    { time: 4660, nx: -0.1, ny: 0.32, group: 3 },
-    { time: 5300, nx: 0.14, ny: 0.66, group: 0 },
-    { time: 5940, nx: -0.4, ny: 0.62, group: 1 },
-    { time: 6580, nx: 0.42, ny: 0.56, group: 2 },
-    { time: 7100, nx: 0.0, ny: 0.4, group: 3 },
-  ];
-
-  function finishFireworksShow(done) {
-    if (!fxShow.active) return;
-    fxShow.active = false;
-    const resolve = fxShow.resolve;
-    fxShow.resolve = null;
-    if (resolve) resolve(!!done);
-  }
-
-  function stopFireworksShow() {
-    if (!fxShow.active) return;
-    finishFireworksShow(false);
-    for (let i = fxParticles.length - 1; i >= 0; i--) {
-      if (fxParticles[i].show) {
-        fxParticles[i] = fxParticles[fxParticles.length - 1];
-        fxParticles.pop();
-      }
-    }
-  }
-
-  function playFireworksShow({ palette = theme.firework, duration = 8800, onBurst = null } = {}) {
-    stopFireworksShow();
-    return new Promise((resolve) => {
-      fxShow.active = true;
-      fxShow.start = performance.now();
-      fxShow.next = 0;
-      fxShow.resolve = resolve;
-      fxShow.onBurst = typeof onBurst === 'function' ? onBurst : null;
-      fxShow.duration = duration;
-      const source = palette && palette.length ? palette : theme.firework;
-      fxShow.colors = source.map(toFxColor);
-      fxShow.bursts = SHOW_BURST_SPECS.map((b) => ({ ...b }));
-    });
-  }
-
-  function tickFireworksShow(now) {
-    if (!fxShow.active) return;
-    const elapsed = now - fxShow.start;
-    while (fxShow.next < fxShow.bursts.length && elapsed >= fxShow.bursts[fxShow.next].time) {
-      const b = fxShow.bursts[fxShow.next];
-      const origin = fxWorldFromNdc(b.nx, b.ny, 0.55).clone();
-      const colors = fxShow.colors.length ? fxShow.colors : [toFxColor('#ffffff')];
-      const burstColors = [
-        colors[b.group % colors.length],
-        colors[Math.floor(Math.random() * colors.length)],
-      ];
-      spawnFxBurst({
-        origin,
-        colors: burstColors,
-        count: lowMemory ? 112 : 150,
-        speedMin: 1.55,
-        speedMax: 3.0,
-        lifeMin: 1.25,
-        lifeMax: 2.2,
-        sizeMin: 1.85,
-        sizeMax: 3.9,
-        gravity: 0.85,
-        drag: 0.9,
-        show: true,
-      });
-      spawnFxBurst({
-        origin,
-        colors: [toFxColor('#fff4d6'), toFxColor(theme.soft)],
-        count: lowMemory ? 26 : 34,
-        speedMin: 0.35,
-        speedMax: 1.25,
-        lifeMin: 1.7,
-        lifeMax: 2.6,
-        sizeMin: 1.2,
-        sizeMax: 2.7,
-        gravity: 0.35,
-        drag: 1.1,
-        show: true,
-      });
-      spawnFxBurst({
-        origin,
-        colors: [toFxColor('#ffffff'), burstColors[0], toFxColor(theme.soft)],
-        count: 7,
-        speedMin: 0.01,
-        speedMax: 0.14,
-        lifeMin: 0.5,
-        lifeMax: 0.85,
-        sizeMin: 10,
-        sizeMax: 16,
-        gravity: 0,
-        drag: 2,
-        show: true,
-        flash: true,
-      });
-      if (fxShow.onBurst) {
-        try {
-          fxShow.onBurst(b, fxShow.next);
-        } catch (e) {
-          /* sound is optional */
-        }
-      }
-      fxShow.next++;
-    }
-    if (elapsed >= fxShow.duration) finishFireworksShow(true);
-  }
-
-  function burstAt(clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
-    const origin = fxWorldFromNdc(nx, ny, 0.55).clone();
-    spawnFxBurst({
-      origin,
-      colors: [toFxColor(theme.colors[0]), toFxColor(theme.primary), toFxColor(theme.secondary), toFxColor('#ffffff')],
-      count: lowMemory ? 42 : 60,
-      speedMin: 0.55,
-      speedMax: 1.55,
-      lifeMin: 0.65,
-      lifeMax: 1.15,
-      sizeMin: 1.5,
-      sizeMax: 3.5,
-      gravity: 0.9,
-      drag: 1.25,
-    });
-    spawnFxBurst({
-      origin,
-      colors: [toFxColor('#ffffff'), toFxColor(theme.soft), toFxColor(theme.primary)],
-      count: 7,
-      speedMin: 0.02,
-      speedMax: 0.15,
-      lifeMin: 0.3,
-      lifeMax: 0.5,
-      sizeMin: 4.5,
-      sizeMax: 7.5,
-      gravity: 0,
-      drag: 2.2,
-      flash: true,
-    });
-  }
-
-  /* ---------- colors ---------- */
-  function applyThemeColors() {
-    for (const mat of [mainMat, miniMat]) {
-      mat.uniforms.uColorTop.value.set(theme.colors[0]);
-      mat.uniforms.uColorMid.value.set(theme.colors[1]);
-      mat.uniforms.uColorBot.value.set(theme.colors[2]);
-      mat.uniforms.uColorAccent.value.set(theme.colors[3]);
-    }
-    bgStarUniforms.uTint.value.set(theme.soft);
-    snowUniforms.uSnowColor.value.set(theme.soft);
-    recolorOrnaments();
-    giftSlotMats.forEach((mat, idx) => {
+  _applyDecorTheme() {
+    const theme = this.theme;
+    this._recolorOrnaments();
+    this.giftSlotMats.forEach((mat, idx) => {
       const slot = [1, 2, 3, 0][idx];
       mat.color.set(theme.colors[slot]);
-      mat.emissive.set(theme.colors[slot]).multiplyScalar(0.18);
+      mat.emissive.set(theme.colors[slot]).multiplyScalar(0.3);
     });
-    ribbonMat.color.set(theme.colors[0]);
-    ribbonMat.emissive.set(theme.colors[0]).multiplyScalar(0.2);
-    baseGlow.material.color.set(theme.primary);
-    starMat.color.set(theme.colors[0]);
-    starHaloMat.color.set(theme.primary);
-    miniStarMat.color.set(theme.colors[0]);
-    miniHaloMat.color.set(theme.primary);
-    nebulaSpecs.forEach((spec, i) => {
-      nebulaGroup.children[i].material.color.set(theme[spec.colorKey]);
-    });
-    warmLight.color.set(theme.primary);
-    coolLight.color.set(theme.secondary);
+    this.giftRibbonMat.color.set(theme.colors[0]);
+    this.giftRibbonMat.emissive.set(theme.colors[0]).multiplyScalar(0.3);
+    this.ornamentMaterial.emissive.set(theme.primary);
+    this.warmLight.color.set(theme.primary);
   }
 
-  /* ---------- camera fitting ---------- */
-  function fitCamera() {
-    width = Math.max(1, window.innerWidth || canvas.clientWidth || 390);
-    height = Math.max(1, window.innerHeight || canvas.clientHeight || 844);
-    const aspect = width / height;
-    camera.aspect = aspect;
-    const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    const halfWUnits = 2.1;
-    // Widescreen and short viewports need a little more breathing room so the tree
-    // never hides behind the header / bottom controls.
-    const halfHUnits = aspect > 0.95 ? 4.35 : height < 720 ? 4.25 : 3.6;
-    const zW = halfWUnits / (halfV * aspect);
-    const zH = halfHUnits / halfV;
-    const z = Math.max(zW, zH) * 1.04 + 0.45;
-    camera.position.set(0, 0.55, z);
-    camera.lookAt(0, 0.05, 0);
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    const pixelRatio = renderer.getPixelRatio();
-    mainMat.uniforms.uPixelRatio.value = pixelRatio;
-    miniMat.uniforms.uPixelRatio.value = pixelRatio;
-    bgStarUniforms.uPixelRatio.value = pixelRatio;
-    snowUniforms.uPixelRatio.value = pixelRatio;
-    fxUniforms.uPixelRatio.value = pixelRatio;
+  _initPostprocessing() {
+    this.postScene = new THREE.Scene();
+    this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    this.extractMat = new THREE.ShaderMaterial({
+      uniforms: {
+        u_scene: { value: null },
+        u_threshold: { value: 0.56 },
+      },
+      vertexShader: QUAD_VS,
+      fragmentShader: EXTRACT_FS,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.blurMat = new THREE.ShaderMaterial({
+      uniforms: {
+        u_tex: { value: null },
+        u_step: { value: new THREE.Vector2(0.002, 0) },
+      },
+      vertexShader: QUAD_VS,
+      fragmentShader: BLUR_FS,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.compositeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        u_scene: { value: null },
+        u_bloom: { value: null },
+        u_bloomStrength: { value: 0.44 },
+        u_exposure: { value: 0.92 },
+        u_aspect: { value: 1.0 },
+        u_skyBase: { value: this.lerpState.skyBase.clone() },
+        u_skyGlow: { value: this.lerpState.skyGlow.clone() },
+        u_floorHaze: { value: this.lerpState.floorHaze.clone() },
+        u_time: { value: 0 },
+      },
+      vertexShader: QUAD_VS,
+      fragmentShader: COMPOSITE_FS,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMat);
+    this.quadMesh.frustumCulled = false;
+    this.postScene.add(this.quadMesh);
+
+    this.mainTarget = null;
+    this.bloomA = null;
+    this.bloomB = null;
+    this.bloomReady = false;
   }
-  fitCamera();
-  applyThemeColors();
 
-  /* ---------- state & tweens ---------- */
-  const state = {
-    displayMode: settings.displayMode === 'float' ? 'float' : 'tree',
-    float: 1,
-    floatTween: null,
-    scatter: 0,
-    scatterTween: null,
-    scatterResolve: null,
-    scatterPromise: null,
-    treeRotY: 0,
-    miniRotY: 0,
-    entranceDone: false,
-  };
+  _makeRenderTarget(w, h, useHalf) {
+    return new THREE.WebGLRenderTarget(w, h, {
+      type: useHalf ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      wrapS: THREE.ClampToEdgeWrapping,
+      wrapT: THREE.ClampToEdgeWrapping,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+  }
 
-  function startFloatTween(to, dur) {
-    state.floatTween = {
-      from: state.float,
-      to,
-      start: performance.now(),
-      dur: dur * 1000,
+  _rebuildTargets(w, h) {
+    this.mainTarget?.dispose();
+    this.bloomA?.dispose();
+    this.bloomB?.dispose();
+    const gl = this.renderer.getContext();
+    const supportsHalf =
+      this.renderer.capabilities.isWebGL2 &&
+      Boolean(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+    this.mainTarget = this._makeRenderTarget(w, h, supportsHalf);
+    this.bloomA = this._makeRenderTarget(Math.max(1, w >> 2), Math.max(1, h >> 2), supportsHalf);
+    this.bloomB = this._makeRenderTarget(Math.max(1, w >> 2), Math.max(1, h >> 2), supportsHalf);
+    this.bloomReady = true;
+  }
+
+  _bindEvents() {
+    this._onResize = () => this._resize();
+    window.addEventListener('resize', this._onResize);
+    window.addEventListener('orientationchange', this._onResize);
+    this._onVisibility = () => {
+      this.lastTs = 0;
     };
+    document.addEventListener('visibilitychange', this._onVisibility);
+    this._onContextLost = (e) => {
+      e.preventDefault();
+      this.active = false;
+    };
+    this.canvas.addEventListener('webglcontextlost', this._onContextLost);
   }
 
-  function playEntrance() {
-    state.scatter = 0;
-    state.scatterTween = null;
-    if (state.scatterResolve) {
-      const r = state.scatterResolve;
-      state.scatterResolve = null;
-      state.scatterPromise = null;
-      r(false);
+  _resize() {
+    const cssW = Math.max(1, this.canvas.clientWidth || window.innerWidth);
+    const cssH = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    let dpr = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.2 : 1.5);
+    let maxDim = this.mobile ? 960 : 1600;
+    let w = Math.max(1, Math.round(cssW * dpr));
+    let h = Math.max(1, Math.round(cssH * dpr));
+    const capScale = Math.min(1, maxDim / Math.max(w, h));
+    w = Math.max(1, Math.round(w * capScale));
+    h = Math.max(1, Math.round(h * capScale));
+
+    const portrait = this._isPortraitPhone();
+    if (portrait !== this.lastPortrait) {
+      this.lastPortrait = portrait;
+      this.targetDistance = this._defaultDistance();
+      this.distance = this.targetDistance;
     }
-    state.treeRotY = 0;
-    state.miniRotY = 0;
-    state.miniHidden = true;
-    miniGroup.visible = false;
-    if (state.displayMode === 'tree') {
-      state.float = 1;
-      startFloatTween(0, 2.6);
-    } else {
-      state.float = 1;
-      state.floatTween = null;
+
+    if (w !== this.renderW || h !== this.renderH) {
+      this.renderW = w;
+      this.renderH = h;
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(w, h, false);
+      this._rebuildTargets(w, h);
+    }
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    if (this.compositeMat) {
+      this.compositeMat.uniforms.u_aspect.value = w / h;
+    }
+    this._layoutScatterCenter();
+  }
+
+  _layoutScatterCenter() {
+    const targetY = this._targetY();
+    const baseDistance = this._defaultDistance();
+    const viewHeight = 2 * baseDistance * Math.tan((FOV * Math.PI) / 360);
+    const miniScale = clamp(viewHeight * 0.225, 3.0, 4.7);
+    this.miniScale = miniScale;
+    this.miniTree.group.position.set(0, targetY, 0);
+    this.miniTree.group.scale.setScalar(miniScale);
+    this.miniStarY = targetY + miniScale * 0.5 + 0.03 * miniScale;
+    this.treeParticles.setStarScatterHeight(this.miniStarY);
+  }
+
+  _applyParticleCount(count) {
+    const wanted = Number.isFinite(Number(count)) ? Number(count) : 36000;
+    const scale = clamp(wanted / BASE_PARTICLES, 0.045, 0.62);
+    let boost = 1.14;
+    if (scale <= 0.12) boost = 1.24;
+    else if (scale < 0.3) boost = 1.24 + ((scale - 0.12) / 0.18) * (1.14 - 1.24);
+    else if (scale < 0.56) boost = 1.14 + ((scale - 0.3) / 0.26) * (1.04 - 1.14);
+    else boost = 1.04;
+    this.treeParticles.rebuild(scale, boost);
+  }
+
+  _scheduleParticleCount(count) {
+    this._pendingParticles = count;
+    clearTimeout(this._particleTimer);
+    this._particleTimer = window.setTimeout(() => {
+      this._particleTimer = 0;
+      if (this._pendingParticles == null) return;
+      const n = this._pendingParticles;
+      this._pendingParticles = null;
+      this._applyParticleCount(n);
+    }, 160);
+  }
+
+  applySettings(next) {
+    if (!next) return;
+    const prevTheme = this.settings.themeId;
+    const prevParticles = this.settings.particleCount;
+    const prevGifts = this.settings.giftCount;
+    const prevBaubles = this.settings.baubleCount;
+    Object.assign(this.settings, next);
+
+    if (this.settings.themeId !== prevTheme) {
+      this.theme = getTheme(this.settings.themeId);
+      this._applyDecorTheme();
+    }
+    if (this.settings.particleCount !== prevParticles) {
+      this._scheduleParticleCount(this.settings.particleCount);
+    }
+    if (this.settings.giftCount !== prevGifts) {
+      this._layoutGifts(this.settings.giftCount);
+    }
+    if (this.settings.baubleCount !== prevBaubles) {
+      this._setBaubleCount(this.settings.baubleCount);
     }
   }
 
-  function scatter() {
-    if (!state.scatterTween && state.scatter >= 0.999) return Promise.resolve(true);
-    if (state.scatterPromise) return state.scatterPromise;
-    state.scatterPromise = new Promise((resolve) => {
-      state.scatterResolve = resolve;
-      state.scatterTween = {
-        from: state.scatter,
-        to: 1,
+  _startScatterTween(to, dur = 1500) {
+    const target = to >= 0.5 ? 1 : 0;
+    if (this.scatterTween) {
+      const old = this.scatterTween;
+      this.scatterTween = null;
+      old.resolve?.(false);
+    }
+    this.targetScatter = target;
+    if (Math.abs(this.scatterFactor - target) < 0.001) {
+      this.scatterFactor = target;
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      this.scatterTween = {
+        from: this.scatterFactor,
+        to: target,
         start: performance.now(),
-        dur: 2050,
+        dur: Math.max(1, dur),
+        resolve,
       };
     });
-    return state.scatterPromise;
   }
 
-  function applySettings(next) {
-    const prevTheme = settings.themeId;
-    const prevMode = settings.displayMode;
-    const prevCount = settings.particleCount;
-    const prevGifts = settings.giftCount;
-    const prevBaubles = settings.baubleCount;
-    Object.assign(settings, next || {});
-
-    if (settings.themeId !== prevTheme) {
-      theme = getTheme(settings.themeId);
-      applyThemeColors();
-    }
-    if (settings.particleCount !== prevCount) {
-      mainGeo.setDrawRange(0, clamp(Math.round(settings.particleCount), 1000, MAX_PARTICLES));
-    }
-    if (settings.giftCount !== prevGifts) layoutGifts(settings.giftCount);
-    if (settings.baubleCount !== prevBaubles) {
-      ornMesh.count = clamp(Math.round(settings.baubleCount), 0, MAX_BAUBLES);
-    }
-    if (settings.displayMode !== prevMode) {
-      state.displayMode = settings.displayMode === 'float' ? 'float' : 'tree';
-      startFloatTween(state.displayMode === 'float' ? 1 : 0, 1.35);
-    }
+  setDisplayMode(mode) {
+    const m = mode === 'float' ? 'float' : 'tree';
+    this.displayMode = m;
+    return this._startScatterTween(m === 'float' ? 1 : 0, m === 'float' ? 1600 : 1400);
   }
 
-  function rotateBy(deltaRadians) {
-    state.treeRotY += deltaRadians;
+  scatter() {
+    return this._startScatterTween(1, 2050);
   }
 
-  /* ---------- animation loop ---------- */
-  let last = performance.now();
-  let raf = 0;
-
-  function frame(now) {
-    raf = requestAnimationFrame(frame);
-    const dt = clamp((now - last) / 1000, 0, 0.05);
-    last = now;
-
-    // tween: float mode / entrance
-    if (state.floatTween) {
-      const tw = state.floatTween;
-      const k = clamp((now - tw.start) / tw.dur, 0, 1);
-      state.float = lerp(tw.from, tw.to, easeInOutCubic(k));
-      if (k >= 1) {
-        state.float = tw.to;
-        state.floatTween = null;
-        if (tw.to === 0) state.entranceDone = true;
-      }
+  replay() {
+    if (this._show.active) this.stopPhotoFireworks();
+    if (this.scatterTween) {
+      const old = this.scatterTween;
+      this.scatterTween = null;
+      old.resolve?.(false);
     }
-    mainMat.uniforms.uFloat.value = state.float;
+    this.scatterFactor = 0;
+    this.targetScatter = 0;
+    this.introElapsed = 0;
+    this.introProgress = 0;
+    this.introCompleted = false;
+    this.introCrownPulseDone = false;
+    const baseDist = this._defaultDistance();
+    this.yaw = -Math.PI * 0.85;
+    this.pitch = 0.2;
+    this.distance = baseDist * 1.18;
+    this.targetYaw = -Math.PI / 2;
+    this.targetPitch = 0.36;
+    this.targetDistance = baseDist;
+    this.treeParticles.setTreeVisible(true);
+    this.ribbonMesh.mesh.visible = true;
+    this.photoFireworks.stop('stopped');
+    this.treeParticles.uniforms.u_pulseStrength.value = 0;
+    this.treeParticles.uniforms.u_countdown.value = -1;
+  }
 
-    // tween: scatter to nebula
-    if (state.scatterTween) {
-      const tw = state.scatterTween;
-      const k = clamp((now - tw.start) / tw.dur, 0, 1);
-      state.scatter = lerp(tw.from, tw.to, easeInOutCubic(k));
-      if (k >= 1) {
-        state.scatter = tw.to;
-        state.scatterTween = null;
-        const r = state.scatterResolve;
-        state.scatterResolve = null;
-        state.scatterPromise = null;
-        if (r) r(true);
-      }
-    }
-    mainMat.uniforms.uScatter.value = state.scatter;
-    const timeSec = now / 1000;
-    mainMat.uniforms.uTime.value = timeSec;
-    miniMat.uniforms.uTime.value = timeSec;
-    bgStarUniforms.uTime.value = timeSec;
-    snowUniforms.uTime.value = timeSec;
-    tickFireworksShow(now);
-    updateFx(dt, now);
+  rotateBy(dx, pointerType = 'mouse') {
+    const yawDir = pointerType === 'touch' || this.mobile ? 1 : -1;
+    this.targetYaw += dx * 0.0065 * yawDir;
+  }
 
-    // rotation
-    const rotatingSlowly = state.scatter > 0.01;
-    if (!state.isDragging) {
-      state.treeRotY += dt * (rotatingSlowly ? 0.04 : 0.085);
-    }
-    mainPoints.rotation.y = state.treeRotY;
-    decorGroup.rotation.y = state.treeRotY;
-    state.miniRotY += dt * 0.36;
-    miniGroup.rotation.y = state.miniRotY;
+  setDragging(v) {
+    this.dragging = !!v;
+  }
 
-    // decorations visibility depends on both float and scatter progress
-    const decorVis = (1 - smoothstep(0.03, 0.55, state.float)) * (1 - smoothstep(0.0, 0.62, state.scatter));
-    if (decorVis > 0.002) {
-      decorGroup.visible = true;
-      decorGroup.scale.setScalar(Math.max(0.0001, decorVis));
+  setAutoRotate(v) {
+    this.autoRotate = !!v;
+  }
+
+  _setPointerNDC(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    this._ndc.x = (x / Math.max(1, rect.width)) * 2 - 1;
+    this._ndc.y = 1 - (y / Math.max(1, rect.height)) * 2;
+  }
+
+  sparkAt(clientX, clientY) {
+    this._setPointerNDC(clientX, clientY);
+    this._ndc.x = clamp(this._ndc.x, -0.95, 0.95);
+    this._ndc.y = clamp(this._ndc.y, -0.95, 0.95);
+    this._raycaster.setFromCamera(this._ndc, this.camera);
+    const centerY = this._targetY();
+    this._tmpVec.set(0, centerY, 0);
+    this.camera.getWorldDirection(this._camDir);
+    this._hitPlane.setFromNormalAndCoplanarPoint(this._camDir.negate(), this._tmpVec);
+    if (this._raycaster.ray.intersectPlane(this._hitPlane, this._hitPoint)) {
+      this._hitPoint.x = clamp(this._hitPoint.x, -9, 9);
+      this._hitPoint.y = clamp(this._hitPoint.y, 0.3, 11.2);
+      this._hitPoint.z = clamp(this._hitPoint.z, -9, 9);
     } else {
-      decorGroup.visible = false;
+      this._hitPoint.copy(this._tmpVec);
     }
-    if (decorGroup.visible) {
-      const pulse = 1 + Math.sin(now / 1000 * 2.1) * 0.055;
-      topStar.scale.setScalar(1.05 * pulse);
-      topStar.material.opacity = 0.9 + Math.sin(now / 1000 * 1.7) * 0.1;
-      starHalo.scale.setScalar(2.5 * pulse);
-      starHalo.material.opacity = 0.3 + Math.sin(now / 1000 * 1.5) * 0.06;
-      baseGlow.material.opacity = 0.36 + Math.sin(now / 1000 * 1.3) * 0.05;
-    }
-
-    // mini tree appears inside the nebula
-    const appear = smoothstep(0.56, 1.0, state.scatter);
-    if (appear > 0.001) {
-      miniGroup.visible = true;
-      miniGroup.scale.setScalar((0.0001 + appear * appear) * 1.32);
-      miniMat.uniforms.uOpacity.value = appear;
-      miniStarMat.opacity = appear;
-      miniHaloMat.opacity = appear * 0.3;
-    } else if (miniGroup.visible) {
-      miniGroup.visible = false;
-    }
-    // small sparkle on the mini tree star
-    if (miniGroup.visible) {
-      const p = 1 + Math.sin(now / 1000 * 2.4) * 0.08;
-      miniStar.scale.setScalar(0.38 * p);
-    }
-
-    // nebula haze fades in with the scatter
-    const haze = smoothstep(0.12, 0.85, state.scatter);
-    if (haze > 0.002) {
-      nebulaGroup.visible = true;
-      nebulaSpecs.forEach((spec, i) => {
-        nebulaGroup.children[i].material.opacity = spec.base * haze;
-      });
-    } else if (nebulaGroup.visible) {
-      nebulaGroup.visible = false;
-    }
-
-    renderer.render(scene, camera);
+    this.sparkBurst.trigger(this._hitPoint, this.theme.ref.sparkColors);
+    this.treeParticles.triggerPulse(this._hitPoint);
   }
 
-  playEntrance();
-  raf = requestAnimationFrame(frame);
+  burstAt(clientX, clientY) {
+    this.sparkAt(clientX, clientY);
+  }
 
-  const onResize = () => {
-    fitCamera();
-  };
-  window.addEventListener('resize', onResize);
-  window.addEventListener('orientationchange', onResize);
+  /* ---------------- photo fireworks show ---------------- */
 
-  return {
-    applySettings,
-    scatter,
-    replay() {
-      playEntrance();
-    },
-    rotateBy,
-    setDragging(v) {
-      state.isDragging = !!v;
-    },
-    burstAt,
-    playFireworksShow,
-    stopFireworksShow,
-    resize: fitCamera,
-    dispose() {
-      stopFireworksShow();
-      cancelAnimationFrame(raf);
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
-      renderer.dispose();
-    },
-    _state: state,
-    _torch: { renderer, scene, camera, mainPoints, decorGroup, miniGroup, ornMesh },
-  };
+  _onPhotoFireworksChange(playing, failed, completion) {
+    if (!this._show.active) return;
+    if (completion) {
+      this._finishPhotoShow(!failed, completion.hadPhotos);
+    } else if (!playing && failed) {
+      this._finishPhotoShow(false, false);
+    }
+  }
+
+  playPhotoFireworks(photos, options = {}) {
+    if (this._show.active) this.stopPhotoFireworks();
+    const list = Array.isArray(photos) ? photos.filter(Boolean) : [];
+    return new Promise((resolve) => {
+      this._show.active = true;
+      this._show.phase = 'gather';
+      this._show.countdown = 0;
+      this._show.restoreTarget = this.targetScatter >= 0.5 ? 1 : 0;
+      this._show.resolve = resolve;
+      this._show.onSound = options.onSound || null;
+      this._show.reducedMotion = Boolean(options.reducedMotion);
+      this.treeParticles.prepareCountdown();
+      this.treeParticles.setTreeVisible(true);
+      this.ribbonMesh.mesh.visible = true;
+      this._startScatterTween(0, 900);
+      const started = this.photoFireworks.start(
+        list,
+        this._show.reducedMotion,
+        this.mobile
+      );
+      if (!started) {
+        this._finishPhotoShow(false, false);
+      }
+    });
+  }
+
+  _restoreTreeAfterShow() {
+    this.treeParticles.setTreeVisible(true);
+    this.ribbonMesh.mesh.visible = true;
+    this.treeParticles.uniforms.u_countdown.value = -1;
+    this.treeParticles.uniforms.u_countdownRestore.value = 0;
+  }
+
+  _finishPhotoShow(ok, hadPhotos) {
+    if (!this._show.active) return;
+    const resolve = this._show.resolve;
+    const restoreTarget = this._show.restoreTarget;
+    this._show.active = false;
+    this._show.phase = 'idle';
+    this._show.countdown = 0;
+    this._show.resolve = null;
+    this._show.onSound = null;
+    this._restoreTreeAfterShow();
+    this._startScatterTween(restoreTarget, 1350);
+    if (resolve) resolve({ ok, hadPhotos, cancelled: false });
+  }
+
+  stopPhotoFireworks() {
+    if (!this._show.active) return;
+    const resolve = this._show.resolve;
+    const restoreTarget = this._show.restoreTarget;
+    this._show.active = false;
+    this._show.phase = 'idle';
+    this._show.countdown = 0;
+    this._show.resolve = null;
+    this._show.onSound = null;
+    try {
+      this.photoFireworks.stop('stopped');
+    } catch (e) {
+      /* ignore */
+    }
+    this._restoreTreeAfterShow();
+    this._startScatterTween(restoreTarget, 1000);
+    if (resolve) resolve({ ok: false, hadPhotos: false, cancelled: true });
+  }
+
+  _advanceShow(dt) {
+    const show = this._show;
+    if (!show.active) return;
+    if (show.phase === 'gather') {
+      if (this.introProgress >= 1 && this.scatterFactor < 0.035) {
+        show.phase = 'countdown';
+        show.countdown = 0;
+        this.treeParticles.setTreeVisible(true);
+        this.ribbonMesh.mesh.visible = true;
+      }
+    } else if (show.phase === 'countdown') {
+      show.countdown = Math.min(3, show.countdown + dt);
+      if (show.countdown >= 3) {
+        show.phase = 'photos';
+        this.treeParticles.setTreeVisible(false);
+        this.ribbonMesh.mesh.visible = false;
+      }
+    } else if (show.phase === 'photos') {
+      this.treeParticles.setTreeVisible(false);
+      this.ribbonMesh.mesh.visible = false;
+      this.photoFireworks.update(
+        dt,
+        true,
+        this.renderW,
+        this.renderH,
+        this.theme.primary
+      );
+    }
+  }
+
+  _lerpTheme(dt) {
+    const k = 1 - Math.exp(-dt * 5.2);
+    const t = this.theme.ref;
+    const tmp = this._tmpVec;
+    for (let i = 0; i < 5; i++) {
+      tmp.set(t.palette[i][0], t.palette[i][1], t.palette[i][2]);
+      this.lerpState.palette[i].lerp(tmp, k);
+    }
+    this.lerpState.starBody.lerp(tmp.set(...t.starBody), k);
+    this.lerpState.starCore.lerp(tmp.set(...t.starCore), k);
+    this.lerpState.skyBase.lerp(tmp.set(...t.skyBase), k);
+    this.lerpState.skyGlow.lerp(tmp.set(...t.skyGlow), k);
+    this.lerpState.floorHaze.lerp(tmp.set(...t.floorHaze), k);
+    this.lerpState.ribbonColor.lerp(tmp.set(...t.ribbonColor), k);
+
+    this.treeParticles.setLerpedTheme(
+      this.lerpState.palette,
+      this.lerpState.starBody,
+      this.lerpState.starCore,
+      this.lerpState.skyGlow
+    );
+    this.miniTree.setPalette(this.lerpState.palette);
+
+    const cu = this.compositeMat.uniforms;
+    cu.u_skyBase.value.copy(this.lerpState.skyBase);
+    cu.u_skyGlow.value.copy(this.lerpState.skyGlow);
+    cu.u_floorHaze.value.copy(this.lerpState.floorHaze);
+  }
+
+  _updateCamera() {
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    const cy = Math.cos(this.yaw);
+    const sy = Math.sin(this.yaw);
+    const targetY = this._targetY();
+    const wide =
+      !this.mobile && window.innerWidth > 820
+        ? clamp((this.camera.aspect - 1.1) / 0.45, 0, 1)
+        : 0;
+    const distance = this.distance / (1 + 0.12 * wide * (1 - this.scatterFactor));
+    this.camera.position.set(
+      distance * cp * cy,
+      targetY + distance * sp,
+      distance * cp * sy
+    );
+    this.camera.lookAt(0, targetY, 0);
+  }
+
+  _renderFrame() {
+    this.renderer.setRenderTarget(this.mainTarget);
+    this.renderer.setClearColor(0x000000, 1);
+    this.renderer.clear(true, false, false);
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.bloomReady) {
+      this.extractMat.uniforms.u_scene.value = this.mainTarget.texture;
+      this.quadMesh.material = this.extractMat;
+      this.renderer.setRenderTarget(this.bloomA);
+      this.renderer.clear(true, false, false);
+      this.renderer.render(this.postScene, this.postCamera);
+
+      this.blurMat.uniforms.u_tex.value = this.bloomA.texture;
+      this.blurMat.uniforms.u_step.value.set(1.0 / this.bloomA.width, 0);
+      this.quadMesh.material = this.blurMat;
+      this.renderer.setRenderTarget(this.bloomB);
+      this.renderer.render(this.postScene, this.postCamera);
+
+      this.blurMat.uniforms.u_tex.value = this.bloomB.texture;
+      this.blurMat.uniforms.u_step.value.set(0, 1.0 / this.bloomB.height);
+      this.quadMesh.material = this.blurMat;
+      this.renderer.setRenderTarget(this.bloomA);
+      this.renderer.render(this.postScene, this.postCamera);
+    }
+
+    this.compositeMat.uniforms.u_scene.value = this.mainTarget.texture;
+    this.compositeMat.uniforms.u_bloom.value = this.bloomReady
+      ? this.bloomA.texture
+      : this.mainTarget.texture;
+    this.quadMesh.material = this.compositeMat;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.postScene, this.postCamera);
+
+    if (this.photoFireworks.scene.visible) {
+      this.renderer.clearDepth();
+      this.renderer.render(this.photoFireworks.scene, this.photoFireworks.camera);
+    }
+  }
+
+  _updateDecor() {
+    const allowed =
+      !this._show.active && this.introProgress > 0.6 && this.scatterFactor < 0.04;
+    if (this.ornamentGroup.visible !== allowed) this.ornamentGroup.visible = allowed;
+    if (this.giftGroup.visible !== allowed) this.giftGroup.visible = allowed;
+    if (allowed) {
+      // the main tree's ribbon spins at u_time * 0.065 in the shader
+      this.ornamentGroup.rotation.y = -this.elapsed * 0.065;
+    }
+  }
+
+  _updateMiniTree(pixelScale) {
+    const appear = smooth(0.5, 0.94, this.scatterFactor);
+    const visible = appear > 0.001 && !this._show.active;
+    this.miniTree.group.visible = visible;
+    if (visible) {
+      this.miniTree.update(this.elapsed, pixelScale, appear);
+      this.miniTree.group.rotation.y = this.elapsed * 0.32;
+    }
+  }
+
+  _startLoop() {
+    const tick = (now) => {
+      if (!this.active) return;
+      this.rafId = requestAnimationFrame(tick);
+      const dt = this.lastTs ? Math.min((now - this.lastTs) / 1000, 0.08) : 0.016;
+      this.lastTs = now;
+      this.elapsed += dt;
+
+      if (this.introProgress < 1) {
+        this.introElapsed += dt;
+        this.introProgress = Math.min(1, this.introElapsed / this.introDuration);
+        if (!this.introCrownPulseDone && this.introProgress >= 0.74) {
+          this.introCrownPulseDone = true;
+          this.sparkBurst.trigger(this._crownVec, this.theme.ref.sparkColors);
+          this.treeParticles.triggerPulse(this._crownVec);
+        }
+        if (this.introProgress >= 1) this.introCompleted = true;
+      }
+
+      if (!this.dragging && this.autoRotate) {
+        this.targetYaw += dt * (this.scatterFactor > 0.5 ? 0.045 : 0.08);
+      }
+      const camDamp = 1 - Math.exp(-dt * (this.introProgress < 0.9 ? 3.2 : 11.0));
+      this.yaw += (this.targetYaw - this.yaw) * camDamp;
+      this.pitch += (this.targetPitch - this.pitch) * camDamp;
+      this.distance += (this.targetDistance - this.distance) * camDamp;
+
+      if (this.scatterTween) {
+        const tw = this.scatterTween;
+        const k = clamp((now - tw.start) / tw.dur, 0, 1);
+        this.scatterFactor = tw.from + (tw.to - tw.from) * easeInOutCubic(k);
+        if (k >= 1) {
+          this.scatterFactor = tw.to;
+          this.scatterTween = null;
+          tw.resolve?.(true);
+        }
+      }
+
+      this._advanceShow(dt);
+      this._lerpTheme(dt);
+      this._updateCamera();
+
+      const pixelScale = (this.renderH * 0.5) / Math.tan((FOV * Math.PI) / 360);
+      let countdown = -1;
+      if (this._show.active && this._show.phase === 'countdown') {
+        countdown = Math.min(3, this._show.countdown);
+      }
+      this.treeParticles.update(
+        dt,
+        this.elapsed,
+        pixelScale,
+        this.scatterFactor,
+        this.introProgress,
+        countdown,
+        0
+      );
+      this.ribbonMesh.update(
+        this.elapsed,
+        this.scatterFactor,
+        this.lerpState.ribbonColor,
+        this.introProgress
+      );
+      this.sparkBurst.update(dt, pixelScale);
+      for (const star of this.shootingStars) {
+        star.update(dt, this.camera, this.introProgress, this.lerpState.ribbonColor);
+      }
+      this._updateDecor();
+      this._updateMiniTree(pixelScale);
+
+      this.compositeMat.uniforms.u_time.value = this.elapsed;
+      this._renderFrame();
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  resize() {
+    this._resize();
+  }
+
+  dispose() {
+    this.active = false;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('orientationchange', this._onResize);
+    document.removeEventListener('visibilitychange', this._onVisibility);
+    this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+    clearTimeout(this._particleTimer);
+    this._show.active = false;
+    this._show.resolve = null;
+    this.mainTarget?.dispose();
+    this.bloomA?.dispose();
+    this.bloomB?.dispose();
+    this.extractMat.dispose();
+    this.blurMat.dispose();
+    this.compositeMat.dispose();
+    this.quadMesh.geometry.dispose();
+    this.treeParticles.dispose();
+    this.ribbonMesh.dispose();
+    this.sparkBurst.dispose();
+    for (const star of this.shootingStars) star.dispose();
+    this.miniTree.dispose();
+    this.photoFireworks.dispose();
+    this.renderer.dispose();
+  }
+}
+
+export function createGalaxyScene(canvas, initialSettings) {
+  return new GalaxyScene(canvas, initialSettings);
 }

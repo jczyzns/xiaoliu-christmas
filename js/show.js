@@ -77,9 +77,9 @@ export class ParticleBlessing {
       if (width <= 860 || base <= 40) break;
       base *= 860 / width;
     }
-    const signSize = signLine ? Math.max(22, base * 0.56) : 0;
+    const signSize = signLine ? Math.max(26, base * 0.68) : 0;
     const entries = mainLines.map((text) => ({ text, size: base, weight: 600 }));
-    if (signLine) entries.push({ text: signLine, size: signSize, weight: 500 });
+    if (signLine) entries.push({ text: signLine, size: signSize, weight: 600, isSign: true });
 
     const gapMain = base * 0.3;
     const gapSign = base * 0.22;
@@ -98,9 +98,15 @@ export class ParticleBlessing {
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillStyle = '#ffffff';
+    let signY = null;
+    let signH = 0;
     for (const entry of entries) {
       c.font = `${entry.weight} ${entry.size}px ${FONT_STACK}`;
       c.fillText(entry.text, 500, entry.y);
+      if (entry.isSign) {
+        signY = entry.y;
+        signH = entry.size;
+      }
     }
 
     const pixels = c.getImageData(0, 0, 1000, 420).data;
@@ -160,6 +166,9 @@ export class ParticleBlessing {
       const gi = groupFor(rgb);
       const angle = Math.random() * TAU;
       const startRadius = reduce ? 0 : 28 + Math.random() * 145;
+      // The signer line uses slightly larger, sparklier starlight so the
+      // "—— 鲁" remains legible at the bottom of the blessing.
+      const signBoost = signY != null && Math.abs(point.y - signY) <= signH * 0.68;
       const particle = {
         x: point.x,
         y: point.y,
@@ -167,11 +176,11 @@ export class ParticleBlessing {
         oy: Math.sin(angle) * startRadius * 0.72,
         delay: reduce ? 0 : Math.random() * 0.38,
         fly: 0.72 + Math.random() * 0.45,
-        size: (1.2 + Math.random() * 1.25) * dotScale,
+        size: (1.2 + Math.random() * 1.25) * dotScale * (signBoost ? 1.55 : 1),
         gi,
         phase: Math.random() * TAU,
         twinkle: 2.2 + Math.random() * 3.1,
-        sparkle: Math.random() < 0.09,
+        sparkle: Math.random() < (signBoost ? 0.16 : 0.09),
         sx: 0,
         sy: 0,
         sk: 0,
@@ -220,10 +229,12 @@ export class ParticleBlessing {
       const displayScale = Math.min(W * 0.92, 1180) / 1000;
       const cx = W / 2;
       const cy = H * this.centerY;
-      // A soft dark pool keeps the particle writing legible over the bright tree.
-      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W * 0.48, H * 0.3));
-      halo.addColorStop(0, `rgba(3, 6, 16, ${(0.68 * globalAlpha).toFixed(3)})`);
-      halo.addColorStop(0.62, `rgba(3, 6, 16, ${(0.31 * globalAlpha).toFixed(3)})`);
+      // A deep, soft dark pool keeps the particle writing legible over the
+      // much brighter HDR reference tree.
+      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W * 0.6, H * 0.34));
+      halo.addColorStop(0, `rgba(3, 6, 16, ${(0.92 * globalAlpha).toFixed(3)})`);
+      halo.addColorStop(0.5, `rgba(3, 6, 16, ${(0.74 * globalAlpha).toFixed(3)})`);
+      halo.addColorStop(0.82, `rgba(3, 6, 16, ${(0.36 * globalAlpha).toFixed(3)})`);
       halo.addColorStop(1, 'rgba(3, 6, 16, 0)');
       ctx.fillStyle = halo;
       ctx.fillRect(0, 0, W, H);
